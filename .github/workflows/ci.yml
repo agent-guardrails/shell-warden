@@ -116,6 +116,8 @@ jobs:
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
         run: node examples/configs/verdict-battery.cjs --config examples/configs/executable-spellings.jsonc --battery examples/configs/executable-spellings-battery.json
+      - name: Test config v3 conformance runner
+        run: node --test tests/config_v3/run.test.cjs
       - name: Run config v3 release conformance battery
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
