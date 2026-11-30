@@ -1,6 +1,9 @@
 # Release notes
 
-## Unreleased — quoted parameter option values
+## 0.7.0 — quoted parameter option values
+
+Release tracking: https://github.com/agent-guardrails/shell-warden/issues/82
+Companion hook: https://github.com/agent-guardrails/opencode-shell-warden-hook/releases/tag/v0.4.0
 
 Tracking: https://github.com/agent-guardrails/shell-warden/issues/80
 Contract: https://github.com/agent-guardrails/docs/issues/60
@@ -15,6 +18,13 @@ Hook verification: https://github.com/agent-guardrails/opencode-shell-warden-hoo
 - Review restrictions selecting only `opaque`: supported option values are now
   `parameter` evidence even when no rule grants their variable. Configuration and
   verdict stay v3; older checkers reject policies using the new grant.
+- Configuration conformance tests tolerate a broken stdin pipe only when the
+  checker independently proves the expected configuration rejection: exit 2,
+  no signal, empty stdout, and configuration-invalid diagnostics. Other process
+  failures and all valid-case errors remain failures.
+- This release contains the merged option-value feature and its test-runner fix.
+  It does not advertise unmerged Bash startup/script-file support or unrelated
+  open predicate, budget, and diagnostics work. No new hook release is required.
 
 ## 0.6.0 — configuration and verdict v3
 
