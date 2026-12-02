@@ -7,7 +7,7 @@ use shell_warden::checker::{
 
 fn policy() -> Value {
     json!({
-        "version":3,
+        "version":4,
         "defaults":{"action":"ask","redirectPolicy":"none"},
         "redirectPolicies":{"none":{"redirects":{"none":true},"paths":{"none":true}}},
         "profiles":[{
@@ -212,7 +212,7 @@ fn inline_opt_in_occurrence_and_ordinal_coverage_remain_required() {
 #[test]
 fn runtime_value_predicates_remain_unknown_for_allow_and_restrictions() {
     for selector in [
-        json!({"oneOf":["$HOME/config"]}),
+        json!({"oneOf":["/known/home/config"]}),
         json!({"regex":".*"}),
         json!({"path":{"within":"/"}}),
     ] {

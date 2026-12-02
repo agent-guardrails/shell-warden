@@ -72,6 +72,12 @@ pub struct ArgToken {
     pub span: (usize, usize),
 }
 
+impl ArgToken {
+    pub fn value(&self) -> super::value::ValueRef<'_> {
+        super::value::ValueRef::new(&self.text, self.parameter.as_ref(), self.resolvable)
+    }
+}
+
 /// Environment assignment evidence: literal name + literal value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvAssign {

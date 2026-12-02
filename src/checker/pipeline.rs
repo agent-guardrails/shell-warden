@@ -569,11 +569,7 @@ fn canonical_view(
             .or_default()
             .push(OptionOccurrenceView {
                 ordinal: occ.ordinal,
-                values: occ
-                    .values
-                    .iter()
-                    .map(|v| (v.text.clone(), v.resolvable))
-                    .collect(),
+                values: occ.values.clone(),
             });
     }
     map
@@ -589,17 +585,12 @@ fn path_coordinates(
     _state: EvidenceState,
 ) -> Vec<PathCoordinateObs> {
     let mut out: Vec<PathCoordinateObs> = Vec::new();
-    let push =
-        |tag: PathSourceTag, path: String, resolvable: bool, out: &mut Vec<PathCoordinateObs>| {
-            let obs = PathCoordinateObs {
-                source: tag,
-                path,
-                resolvable,
-            };
-            if !out.contains(&obs) {
-                out.push(obs);
-            }
-        };
+    let push = |tag: PathSourceTag, value: ArgToken, out: &mut Vec<PathCoordinateObs>| {
+        let obs = PathCoordinateObs { source: tag, value };
+        if !out.contains(&obs) {
+            out.push(obs);
+        }
+    };
     for sel in &prof.path_sources {
         if let Some(pc) = &sel.argument {
             // `{index}` selects that one positional; `{index, remainder: true}`
@@ -619,12 +610,7 @@ fn path_coordinates(
                 Vec::new()
             };
             for (k, tok) in positionals {
-                push(
-                    PathSourceTag::Argument { index: k },
-                    tok.text.clone(),
-                    tok.resolvable,
-                    &mut out,
-                );
+                push(PathSourceTag::Argument { index: k }, tok.clone(), &mut out);
             }
         }
         if let Some(ov) = &sel.option_value {
@@ -648,8 +634,7 @@ fn path_coordinates(
                             occurrence: occ.ordinal,
                             value_ordinal: k as u32 + 1,
                         },
-                        v.text.clone(),
-                        v.resolvable,
+                        v.clone(),
                         &mut out,
                     );
                 }
@@ -672,8 +657,13 @@ fn path_coordinates(
                     PathSourceTag::Environment {
                         occurrence: k as u32 + 1,
                     },
-                    value,
-                    a.resolvable,
+                    ArgToken {
+                        text: value,
+                        parameter: a.parameter.clone(),
+                        inline_parameter: None,
+                        resolvable: a.resolvable,
+                        span: a.span,
+                    },
                     &mut out,
                 );
             }
@@ -694,8 +684,13 @@ fn path_coordinates(
                         name: f.fact_name.clone(),
                         occurrence: f.occurrence,
                     },
-                    f.value.clone(),
-                    !f.value.is_empty() && !f.value.contains('\u{fffd}'),
+                    ArgToken {
+                        text: f.value.clone(),
+                        parameter: None,
+                        inline_parameter: None,
+                        resolvable: !f.value.is_empty() && !f.value.contains('\u{fffd}'),
+                        span: (0, 0),
+                    },
                     &mut out,
                 );
             }

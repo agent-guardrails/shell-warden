@@ -5,7 +5,7 @@ use shell_warden::checker::{
 
 fn policy(parameters: bool) -> Value {
     let mut config = json!({
-        "version":3,
+        "version":4,
         "defaults":{"action":"ask","redirectPolicy":"none"},
         "redirectPolicies":{"none":{"redirects":{"none":true},"paths":{"none":true}}},
         "profiles":[{

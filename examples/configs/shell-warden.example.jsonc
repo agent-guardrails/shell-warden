@@ -1,8 +1,8 @@
 {
-  // Example shell-warden policy, config v2 (design/shell-warden-config-v2.md):
+  // Example shell-warden policy, config v4:
   // per-executable profiles; allow is a typing-evidence coverage proof.
   // spawn example: shell-warden --config <this file> (letter on stdin).
-  "version": 3,
+  "version": 4,
   "defaults": {
     "action": "ask",
     "message": "No approved command profile matched.",
@@ -157,7 +157,7 @@
           "action": "deny",
           "message": "do not mount / into the container",
           "match": {
-            "arguments": { "exact": ["run"] },
+            "arguments": { "prefix": ["run"] },
             "options": { "values": { "volume": { "regex": "/:.*" } } }
           }
         }

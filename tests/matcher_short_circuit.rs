@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 fn policy(restriction: Value) -> Value {
     json!({
-        "version":3,
+        "version":4,
         "defaults":{"action":"ask","redirectPolicy":"none"},
         "redirectPolicies":{"none":{"redirects":{"none":true},"paths":{"none":true}}},
         "profiles":[{

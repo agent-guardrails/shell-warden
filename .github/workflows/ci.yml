@@ -79,19 +79,37 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Checkout v3 contract fixtures
+      - name: Checkout pinned v4 contract fixtures
         uses: actions/checkout@v4
         with:
           repository: agent-guardrails/docs
-          ref: 854f450eab487d544f29a7c1a46a06747b25c0a0
+          ref: dc7e1916aa8f4350138cbc5f29806e18006b34e6
           path: contract-docs
+          persist-credentials: false
+      - name: Checkout pinned 0.7.0 migration baseline
+        uses: actions/checkout@v4
+        with:
+          repository: agent-guardrails/shell-warden
+          ref: b3acaa5967ac78f1b65e9b6278fa992850dd8cf8
+          path: baseline-v0.7.0
+          persist-credentials: false
+      - name: Checkout existing verdict v3 consumer
+        uses: actions/checkout@v4
+        with:
+          repository: agent-guardrails/opencode-shell-warden-hook
+          ref: 09c2c55018987110dac482ca217ba7b3bff812e2
+          path: consumer-hook
           persist-credentials: false
       - name: Install Rust toolchain (stable)
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Build checker
-        run: cargo build --release
+        run: cargo build --release --locked
+      - name: Build pinned migration baseline
+        run: >-
+          cargo build --manifest-path baseline-v0.7.0/Cargo.toml
+          --release --locked --bin shell-warden --target-dir target/baseline-v0.7.0
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
@@ -100,6 +118,10 @@ jobs:
           node contract-docs/scripts/generate-shell-warden-v3.mjs --check
           --mirror=${{ github.workspace }}/tests/verdict_v3
           --config-mirror=${{ github.workspace }}/tests/config_v3
+      - name: Verify v4 configuration mirrors
+        run: >-
+          node contract-docs/scripts/generate-shell-warden-v4.mjs --check
+          --config-mirror=${{ github.workspace }}/tests/config_v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -107,7 +129,36 @@ jobs:
         run: >-
           python3 contract-docs/scripts/check-shell-warden-config-v2-drift.py
           --grammar-file src/checker/grammar.rs
-          --snapshot contract-docs/schemas/shell-warden.config.v3.grammar.snapshot
+          --snapshot contract-docs/schemas/shell-warden.config.v4.grammar.snapshot
+      - name: Require migration parity before new grants
+        env:
+          SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
+          SHELL_WARDEN_BASELINE_SOURCE: ${{ github.workspace }}/baseline-v0.7.0
+          SHELL_WARDEN_BASELINE_BIN: ${{ github.workspace }}/target/baseline-v0.7.0/release/shell-warden
+        run: node tests/migration-battery.cjs
+      - name: Verify bounded profile generation
+        run: node examples/configs/bounded-symbolic-paths.cjs --check
+      - name: Run bounded symbolic-path battery
+        env:
+          SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
+        run: >-
+          node examples/configs/verdict-battery.cjs
+          --config examples/configs/bounded-symbolic-paths.json
+          --battery examples/configs/bounded-symbolic-paths-battery.json
+      - name: Build bounded opt-in policy
+        run: node examples/configs/policy-builder.cjs target/bounded-opt-in.json --bounded-symbolic
+      - name: Run assembled opt-in policy battery
+        env:
+          SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
+        run: >-
+          node examples/configs/verdict-battery.cjs
+          --config target/bounded-opt-in.json
+          --battery examples/configs/bounded-symbolic-paths-battery.json
+      - name: Verify real output through the existing consumer
+        env:
+          SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
+          SHELL_WARDEN_HOOK_SOURCE: ${{ github.workspace }}/consumer-hook
+        run: node tests/bounded-consumer.mjs
       - name: Run example-policy verdict battery
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
@@ -116,12 +167,12 @@ jobs:
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
         run: node examples/configs/verdict-battery.cjs --config examples/configs/executable-spellings.jsonc --battery examples/configs/executable-spellings-battery.json
-      - name: Test config v3 conformance runner
+      - name: Test configuration conformance runner
         run: node --test tests/config_v3/run.test.cjs
-      - name: Run config v3 release conformance battery
+      - name: Run config v4 release conformance battery
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
-        run: node tests/config_v3/run.cjs --fixtures contract-docs/schemas/fixtures/shell-warden.config.v3
+        run: node tests/config_v3/run.cjs --fixtures contract-docs/schemas/fixtures/shell-warden.config.v4
       - name: Run contextual-parameter policy battery
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
