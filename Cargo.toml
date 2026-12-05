@@ -2,7 +2,7 @@
 name = "shell-warden"
 version = "0.7.0"
 edition = "2024"
-description = "One-shot letter checker of the shell-warden permission system (config and verdict v3; per-check spawn per ADR-0016)"
+description = "One-shot letter checker of the shell-warden permission system (config v4, verdict v3; per-check spawn per ADR-0016)"
 license = "MIT"
 
 [workspace]

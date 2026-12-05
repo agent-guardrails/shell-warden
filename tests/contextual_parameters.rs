@@ -5,7 +5,7 @@ use shell_warden::checker::{
 
 fn policy() -> Value {
     json!({
-        "version": 3,
+        "version": 4,
         "defaults": {"action":"ask", "redirectPolicy":"none"},
         "redirectPolicies":{"none":{"redirects":{"none":true},"paths":{"none":true}}},
         "profiles":[{
@@ -154,7 +154,7 @@ fn continuations_cannot_hide_a_longer_identifier_behind_a_shorter_grant() {
 #[test]
 fn runtime_value_constraints_cannot_be_proved_from_names() {
     for selector in [
-        json!({"oneOf":["$HOME"]}),
+        json!({"oneOf":["/known/home"]}),
         json!({"regex":".*"}),
         json!({"path":{"within":"/"}}),
     ] {
@@ -703,7 +703,7 @@ fn malformed_permissions_and_retired_versions_fail_loading() {
     let mut config = policy();
     config["profiles"][0]["rules"][0]["action"] = json!("ask");
     assert!(load_str(&config.to_string()).is_err());
-    for version in [1, 2, 4] {
+    for version in [1, 2, 3, 5] {
         config = policy();
         config["version"] = json!(version);
         assert!(load_str(&config.to_string()).is_err());

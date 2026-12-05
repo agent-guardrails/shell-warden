@@ -9,7 +9,7 @@ use shell_warden::checker::{
 
 fn policy() -> Value {
     json!({
-        "version":3,
+        "version":4,
         "defaults":{"action":"ask","redirectPolicy":"none"},
         "redirectPolicies":{"none":{"redirects":{"none":true},"paths":{"none":true}}},
         "profiles":[

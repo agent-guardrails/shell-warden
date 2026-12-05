@@ -10,7 +10,7 @@ no long-lived process.
   extraction, closed relation enum
   (`chain`/`pipeline`/`wrapper`/`command-substitution`/`analyzer-command`), and
   typed evidence states (`complete`/`parameter`/`opaque`/`invalid`).
-- **Policy**: config **v3** — command profiles (per-executable
+- **Policy**: config **v4** — command profiles (per-executable
   option grammar + typed-evidence rules). An `allow` is a full coverage proof;
   every emitted vote reduces by the fixed lattice `deny > ask > allow`. See the
   accepted design `agent-guardrails/docs/design/shell-warden-config-v2.md` and
@@ -18,7 +18,7 @@ no long-lived process.
 
 - **Examples & policy tooling**: `examples/configs/` —
   `shell-warden.example.jsonc` (reference policy, exercised by the golden
-  tests), `policy-builder.cjs` (build a v3 policy from composable helpers —
+  tests), `policy-builder.cjs` (build a v4 policy from composable helpers —
   run `node policy-builder.cjs policy.jsonc`), `verdict-battery.cjs`
   (`node verdict-battery.cjs --config POLICY --battery BATTERY` — spawn-based
   verdict battery; `SHELL_WARDEN_BIN` selects the checker), and
@@ -27,7 +27,10 @@ no long-lived process.
 
 ## Usage
 
-### Install and upgrade 0.7.0
+### Released baseline: 0.7.0
+
+The download below uses configuration v3. This branch's v4 implementation is
+unreleased; build it locally and use a v4 policy as described below.
 
 Download the archive for your platform and `checksums.txt` from
 [v0.7.0](https://github.com/agent-guardrails/shell-warden/releases/tag/v0.7.0).
@@ -61,7 +64,7 @@ shell-warden [--config FILE]...
   `shell-warden --config /policies/git.jsonc --config /policies/rust.jsonc`.
   Explicit files suppress the default config path; there is no implicit project
   discovery. Argument order preserves profile order, not override precedence.
-  Every file must be a complete, independently valid v3 policy. Duplicate
+  Every file must be a complete, independently valid v4 policy. Duplicate
   canonical paths (including symlinks), profile IDs, or executable spellings
   reject the set. Defaults must match, and shared redirect-policy names require
   identical definitions. Rules and fallback hints stay profile-local; cross-file
@@ -84,7 +87,8 @@ JSON-RPC orchestrator; `warden-test-tool.exe`-style helpers are test-only.
 `expansions` on an allow rule independently permits variable names in `arguments`,
 `optionValues`, `redirectTargets`, and `assignmentValues`. Omitted lists grant nothing. Supported
 words have one leading simple reference and a literal suffix. Arguments require a
-literal `--` boundary and value-independent coverage. Assignment destinations,
+literal `--` boundary and definite symbolic or explicit value-independent coverage.
+Assignment destinations,
 every redirect occurrence, tracked unresolved paths, facts, and nested parts still
 require coverage.
 
@@ -92,20 +96,54 @@ An explicit `expansions: {"optionValues": ["HOME"]}` permits supported wholly
 double-quoted option values, for example `--config "$HOME/config.yaml"` or
 `--config="${HOME}/config.yaml"`. The profile must declare the option's alias
 and fixed arity; inline syntax additionally requires arity one and `inline: true`.
-Every parameter value still needs `{"any": true}` coverage in `values.each` or
-its `values.byPosition` slot. Argument grants do not cover options. Code-bearing
+Every parameter value still needs a successful `oneOf`/path expression selector
+or explicit `{"any": true}` in `values.each` or its `values.byPosition` slot.
+Argument grants do not cover options. Code-bearing
 options and unsupported wrapper operands remain outside these grants.
 
-This authorizes **any runtime value**, not a verified HOME or path confinement.
+This authorizes the specified expression, not a verified runtime HOME or location.
 Unknown applicable ask/deny comparisons establish an ask floor; an unprovable
 allow proof does not veto another qualifying allow. The checker never reads HOME.
 
 See [the opt-in example](https://github.com/agent-guardrails/shell-warden/blob/main/examples/configs/contextual-variables.jsonc)
-and [the v3 contract](https://github.com/agent-guardrails/docs/blob/main/spec/shell-warden/12-contextual-parameters.md).
+and [the contextual contract](https://github.com/agent-guardrails/docs/blob/main/spec/shell-warden/12-contextual-parameters.md).
 The existing reference policy and builder remain literal-only unless explicitly
-changed. Upgrade checker and hook together: retired versions fail closed, with no
-fallback. A `complete` classification filter remains literal-only; omit it or use
-`parameter` when configuring the new gates and coverage.
+changed. Retired configuration versions fail closed. V4 retains the existing
+verdict v3 consumer. A `complete` classification filter remains literal-only;
+omit it or use `parameter` when configuring the new gates and coverage.
+
+## Configuration v4 policies
+
+Tracking: https://github.com/agent-guardrails/shell-warden/issues/84.
+Contract: https://github.com/agent-guardrails/docs/issues/67.
+
+The checker accepts configuration v4 only and includes no migration utility.
+Create a v4 policy directly, or optionally convert an older policy manually or
+with an AI agent. Review the intended v4 behavior; a version-number edit alone
+does not establish equivalence.
+
+1. Validate policies against the canonical v4 schema and run
+   `shell-warden --validate-config --config /absolute/staged.jsonc ...` on the
+   complete set. Never activate a partial or mixed-version set.
+2. Verify intended command decisions with the current checker.
+3. Add bounded profiles explicitly:
+   `node examples/configs/policy-builder.cjs policy.jsonc --bounded-symbolic`,
+   or use standalone `examples/configs/bounded-symbolic-paths.json`.
+
+Adoption decision: https://github.com/agent-guardrails/docs/issues/69.
+
+V4 exact matches the whole argument list for every action. Prefix remains a
+leading-list predicate; universal remainder coverage does not require an operand.
+`oneOf` supports exact variable identity plus complete literal suffix. Path
+`exact`/`within`/`outside`/`glob` share symbolic normalization and reject unprovable
+above-root traversal. Glob is anchored, `*` spans `/`, `?` is one Unicode scalar,
+and `**` equals `*`. It does not enumerate the filesystem or use the raw-matcher
+trailing-space shortcut. Bare symbolic exact requires an empty original suffix.
+
+These are lexical expression guarantees, not environment, runtime-location, or
+symlink verification. The checker never executes `example-tool`, `mktemp`, or the
+sample command text. Reference-policy generation and drift check:
+`node examples/configs/bounded-symbolic-paths.cjs --check`.
 
 ## Executable spellings and wrappers
 

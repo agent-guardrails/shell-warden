@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Release-binary acceptance of the canonical full v3 policy vectors.
+// Release-binary acceptance of canonical configuration vectors (version selected by --fixtures).
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const path = require("node:path")
@@ -41,7 +41,7 @@ function main() {
     })
     assertResult(output, fixture, letter.invocation.id)
   }
-  console.log(`${fixtures.length} full v3 policies verified with the real checker.`)
+  console.log(`${fixtures.length} full policies verified with the real checker.`)
 }
 
 module.exports = { assertResult }

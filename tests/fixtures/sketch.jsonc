@@ -1,7 +1,7 @@
 {
-  // Example shell-warden config v2 (design/shell-warden-config-v2.md):
+  // Example shell-warden config v4:
   // monotonic command profiles; allow is a typed-evidence coverage proof.
-  "version": 3,
+  "version": 4,
   "defaults": {
     "action": "ask",
     "message": "No approved command profile matched.",
