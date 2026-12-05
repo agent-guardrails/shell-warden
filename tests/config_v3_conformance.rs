@@ -1,8 +1,8 @@
-//! Historical v3 fixtures stay immutable and require explicit offline migration.
-use shell_warden::checker::{config::load_str, migrate};
+//! Historical v3 fixtures stay immutable and are rejected by the active loader.
+use shell_warden::checker::config::load_str;
 
 #[test]
-fn v3_requires_explicit_migration() {
+fn v3_is_not_a_supported_configuration_version() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/config_v3");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
@@ -12,9 +12,5 @@ fn v3_requires_explicit_migration() {
         let name = fixture["path"].as_str().unwrap();
         let text = std::fs::read_to_string(root.join(name)).unwrap();
         assert!(load_str(&text).is_err(), "{name}: retired version");
-        if fixture["valid"] == true {
-            let migrated = migrate::v3(name, &text).unwrap();
-            assert!(load_str(&migrated).is_ok(), "{name}");
-        }
     }
 }

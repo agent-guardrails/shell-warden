@@ -265,14 +265,6 @@ fn minimum_limits(a: &Limits, b: &Limits) -> Limits {
 /// duplicate object key at any nesting depth — selectors, structs, and
 /// map-valued fields alike — before a normalized value exists.
 pub fn load_str(text: &str) -> ConfigResult {
-    let value = parse_value(text)?;
-    let raw: RawConfig =
-        serde_json::from_value(value).map_err(|e| format!("config invalid: schema: {e}"))?;
-    let config = validate(raw).map_err(|e| format!("config invalid: {e}"))?;
-    Ok(config)
-}
-
-pub(super) fn parse_value(text: &str) -> Result<Value, String> {
     if text.len() as u64 > Limits::default().config_bytes {
         return Err(format!(
             "config invalid: {} bytes exceeds configBytes cap {}",
@@ -292,7 +284,10 @@ pub(super) fn parse_value(text: &str) -> Result<Value, String> {
             text.len()
         ));
     }
-    Ok(value)
+    let raw: RawConfig =
+        serde_json::from_value(value).map_err(|e| format!("config invalid: schema: {e}"))?;
+    let config = validate(raw).map_err(|e| format!("config invalid: {e}"))?;
+    Ok(config)
 }
 
 fn reject_nulls(value: &Value, path: &str) -> Result<(), String> {

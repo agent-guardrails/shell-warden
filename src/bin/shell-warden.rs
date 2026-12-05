@@ -14,18 +14,10 @@ fn main() {
 fn run() -> i32 {
     // Explicit files assemble disjoint profiles, never last-file-wins.
     let mut config_paths = Vec::new();
-    let mut migration = None;
     let mut validate_only = false;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--migrate-v3" => match args.next() {
-                Some(p) if migration.is_none() => migration = Some(p),
-                _ => {
-                    eprintln!("--migrate-v3 requires exactly one input file");
-                    return 1;
-                }
-            },
             "--validate-config" => validate_only = true,
             "--config" => match args.next() {
                 Some(p) => config_paths.push(p),
@@ -45,9 +37,8 @@ fn run() -> i32 {
                                     Paths must be absolute after {{env:NAME}} expansion.\n\
                                     Explicit files suppress the XDG/HOME default config path.\n\
                                     Any invalid file rejects the whole set (exit 2, empty stdout).\n\
-                      --version      Print version.\n\
-                      --migrate-v3 FILE  Offline migration to v4 JSON on stdout; no letter is read.\n\
-                      --validate-config Validate the complete --config set without reading a letter.\n\
+                     --version      Print version.\n\
+                     --validate-config Validate the complete --config set without reading a letter.\n\
                      --help, -h     Print help.",
                     protocol = checker::verdict::PROTOCOL,
                 );
@@ -62,34 +53,6 @@ fn run() -> i32 {
                 return 1;
             }
         }
-    }
-
-    if let Some(path) = migration {
-        if !config_paths.is_empty() || validate_only {
-            eprintln!("--migrate-v3 cannot be combined with --config or --validate-config");
-            return 1;
-        }
-        let result = (|| {
-            let file = std::fs::File::open(&path).map_err(|e| format!("{path}: {e}"))?;
-            let mut text = String::new();
-            file.take(checker::grammar::Limits::default().config_bytes + 1)
-                .read_to_string(&mut text)
-                .map_err(|e| format!("{path}: {e}"))?;
-            checker::migrate::v3(&path, &text)
-        })();
-        return match result {
-            Ok(output) => {
-                if std::io::stdout().write_all(output.as_bytes()).is_ok() {
-                    0
-                } else {
-                    1
-                }
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                2
-            }
-        };
     }
 
     // config: strict, fail-closed (06 §6.1; invalid ⇒ 2, no stdout)

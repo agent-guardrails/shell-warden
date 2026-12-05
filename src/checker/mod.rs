@@ -5,7 +5,6 @@ pub mod executable;
 pub mod grammar;
 pub mod letter;
 pub mod matcher;
-pub mod migrate;
 pub mod options;
 pub mod parameter;
 pub mod parse;

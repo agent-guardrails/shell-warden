@@ -2,7 +2,12 @@
 //! No submitted command text is executed.
 use serde_json::{Value, json};
 use shell_warden::checker::{
-    config::load_str, letter::Letter, pipeline::evaluate, verdict::VerdictEnvelope,
+    config::load_str,
+    letter::Letter,
+    matcher::{PartFacts, predicate_holds},
+    pipeline::evaluate,
+    split,
+    verdict::VerdictEnvelope,
 };
 
 fn reference() -> Value {
@@ -277,6 +282,47 @@ fn exact_length_is_action_independent_and_remainder_does_not_prove_existence() {
     policy["profiles"][0]["rules"][0]["match"]["arguments"] = json!({"exact":["select"]});
     assert_verdict(&policy, "tool select", "allow");
     assert_verdict(&policy, "tool select target", "ask");
+}
+
+#[test]
+fn fallback_hint_exact_matches_the_whole_list_while_prefix_matches_its_start() {
+    for mode in ["exact", "prefix"] {
+        let mut policy = paths(json!({"within":"/"}));
+        let mut matcher = json!({"arguments":{}});
+        matcher["arguments"][mode] = json!(["select"]);
+        policy["profiles"][0]["fallbackHints"] = json!([{
+            "id":"hint","message":"Choose a target.","match":matcher
+        }]);
+        let config = load_str(&policy.to_string()).unwrap();
+        let profile = &config.profiles()[0];
+        for (raw, exact, prefix) in [
+            ("tool select", true, true),
+            ("tool select target", false, true),
+            ("tool select ''", false, true),
+            ("tool", false, false),
+            ("tool other select", false, false),
+        ] {
+            let graph = split::extract(raw);
+            let part = &graph.parts[0];
+            let facts = PartFacts {
+                option_parameters: vec![],
+                parameter_boundary: false,
+                part,
+                profile_id: Some(&profile.id),
+                positionals: &part.argv[1..],
+                canonical: Default::default(),
+                path_coords: &[],
+                nested: &[],
+                cwd: "/work/project",
+                regexes: &config.regexes,
+            };
+            assert_eq!(
+                predicate_holds(profile.fallback_hints[0].r#match.as_ref().unwrap(), &facts),
+                if mode == "exact" { exact } else { prefix },
+                "{mode}: {raw}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -29,8 +29,8 @@ no long-lived process.
 
 ### Released baseline: 0.7.0
 
-The download below is the v3 baseline. This branch's v4 implementation is
-unreleased; build it locally and follow the explicit migration gate below.
+The download below uses configuration v3. This branch's v4 implementation is
+unreleased; build it locally and use a v4 policy as described below.
 
 Download the archive for your platform and `checksums.txt` from
 [v0.7.0](https://github.com/agent-guardrails/shell-warden/releases/tag/v0.7.0).
@@ -112,25 +112,25 @@ changed. Retired configuration versions fail closed. V4 retains the existing
 verdict v3 consumer. A `complete` classification filter remains literal-only;
 omit it or use `parameter` when configuring the new gates and coverage.
 
-## Configuration v4 upgrade
+## Configuration v4 policies
 
 Tracking: https://github.com/agent-guardrails/shell-warden/issues/84.
 Contract: https://github.com/agent-guardrails/docs/issues/67.
 
-1. Retain the original policy and pinned checker 0.7.0.
-2. Run `shell-warden --migrate-v3 ORIGINAL.jsonc` and save stdout to a staged file.
-   Migration retains allow exact, converts restrictive/hint exact to prefix,
-   and stops precisely on legacy dollar-bearing selectors. It never edits input
-   or reads a permission letter.
-3. Validate staged policies against the canonical v4 schema and run
+The checker accepts configuration v4 only and includes no migration utility.
+Create a v4 policy directly, or optionally convert an older policy manually or
+with an AI agent. Review the intended v4 behavior; a version-number edit alone
+does not establish equivalence.
+
+1. Validate policies against the canonical v4 schema and run
    `shell-warden --validate-config --config /absolute/staged.jsonc ...` on the
    complete set. Never activate a partial or mixed-version set.
-4. Replay identical letters/cwd with both binaries before adding permissions.
-   `tests/migration-battery.cjs` compares aggregate and command verdicts using
-   `SHELL_WARDEN_BASELINE_SOURCE`, `SHELL_WARDEN_BASELINE_BIN`, and `SHELL_WARDEN_BIN`.
-5. Add bounded profiles explicitly:
+2. Verify intended command decisions with the current checker.
+3. Add bounded profiles explicitly:
    `node examples/configs/policy-builder.cjs policy.jsonc --bounded-symbolic`,
    or use standalone `examples/configs/bounded-symbolic-paths.json`.
+
+Adoption decision: https://github.com/agent-guardrails/docs/issues/69.
 
 V4 exact matches the whole argument list for every action. Prefix remains a
 leading-list predicate; universal remainder coverage does not require an operand.

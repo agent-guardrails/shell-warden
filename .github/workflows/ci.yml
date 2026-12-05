@@ -83,15 +83,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: agent-guardrails/docs
-          ref: dc7e1916aa8f4350138cbc5f29806e18006b34e6
+          ref: 8b6c0afe5c57aa02e21693db24e7096aff2075ce
           path: contract-docs
-          persist-credentials: false
-      - name: Checkout pinned 0.7.0 migration baseline
-        uses: actions/checkout@v4
-        with:
-          repository: agent-guardrails/shell-warden
-          ref: b3acaa5967ac78f1b65e9b6278fa992850dd8cf8
-          path: baseline-v0.7.0
           persist-credentials: false
       - name: Checkout existing verdict v3 consumer
         uses: actions/checkout@v4
@@ -106,10 +99,6 @@ jobs:
           rustup default stable
       - name: Build checker
         run: cargo build --release --locked
-      - name: Build pinned migration baseline
-        run: >-
-          cargo build --manifest-path baseline-v0.7.0/Cargo.toml
-          --release --locked --bin shell-warden --target-dir target/baseline-v0.7.0
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
@@ -130,14 +119,19 @@ jobs:
           python3 contract-docs/scripts/check-shell-warden-config-v2-drift.py
           --grammar-file src/checker/grammar.rs
           --snapshot contract-docs/schemas/shell-warden.config.v4.grammar.snapshot
-      - name: Require migration parity before new grants
-        env:
-          SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
-          SHELL_WARDEN_BASELINE_SOURCE: ${{ github.workspace }}/baseline-v0.7.0
-          SHELL_WARDEN_BASELINE_BIN: ${{ github.workspace }}/target/baseline-v0.7.0/release/shell-warden
-        run: node tests/migration-battery.cjs
       - name: Verify bounded profile generation
         run: node examples/configs/bounded-symbolic-paths.cjs --check
+      - name: Validate the default policy builder
+        run: |
+          node examples/configs/policy-builder.cjs target/default-policy.json
+          target/release/shell-warden --validate-config --config "${{ github.workspace }}/target/default-policy.json"
+      - name: Run default builder policy battery
+        env:
+          SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
+        run: >-
+          node examples/configs/verdict-battery.cjs
+          --config target/default-policy.json
+          --battery examples/configs/default-policy-battery.json
       - name: Run bounded symbolic-path battery
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
