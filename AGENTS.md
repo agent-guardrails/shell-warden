@@ -19,7 +19,16 @@ Per the org rules ([agent-guardrails/.github/AGENTS.md](https://github.com/agent
   `agent-guardrails/docs/spec/shell-warden/` and `schemas/` **in the same change**; mention
   `docs:` in the commit message.
 - **Made an architectural choice** (options were weighed) -> new ADR in `agent-guardrails/docs/adr/`
-  (next number, MADR structure, `Status: Accepted`).
+  (next number).
+- New ADRs use MADR and start with `Status: Proposed`.
+- A new ADR remains proposed while its introducing PR is unmerged,
+  regardless of the status written in the file. It may be revised,
+  consolidated with other proposed ADRs, renumbered, or removed during review.
+- Acceptance takes effect only when the approved ADR is merged into
+  the default branch. Set `Status: Accepted` as part of that merge.
+- An ADR previously accepted and merged into the default branch is immutable.
+  Change its decision through a new ADR with an explicit `Supersedes NNNN`
+  reference. Opening a new PR does not make an existing accepted ADR editable.
 - **Milestone boundary** (M0...M4 per `spec/shell-warden/11-roadmap.md`) -> update the matching item
   in the org project "Agent Guardrails Roadmap".
 - **Publishing a release** -> follow the release artifact convention (see
