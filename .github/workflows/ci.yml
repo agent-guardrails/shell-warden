@@ -121,6 +121,8 @@ jobs:
           --snapshot contract-docs/schemas/shell-warden.config.v4.grammar.snapshot
       - name: Verify bounded profile generation
         run: node examples/configs/bounded-symbolic-paths.cjs --check
+      - name: Test policy builder CLI arguments
+        run: node --test tests/policy-builder.test.cjs
       - name: Validate the default policy builder
         run: |
           node examples/configs/policy-builder.cjs target/default-policy.json
