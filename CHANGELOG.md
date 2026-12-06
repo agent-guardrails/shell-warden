@@ -1,10 +1,17 @@
 # Release notes
 
-## Unreleased — bounded symbolic paths and configuration v4
+## 0.8.0 — bounded symbolic paths and configuration v4
+
+Release tracking: https://github.com/agent-guardrails/shell-warden/issues/88
+Companion hook: https://github.com/agent-guardrails/opencode-shell-warden-hook/releases/tag/v0.4.0
 
 Tracking: https://github.com/agent-guardrails/shell-warden/issues/84
 Contract: https://github.com/agent-guardrails/docs/issues/67
 
+- **Breaking:** only configuration `version: 4` is accepted. Review and validate
+  the complete policy set with `shell-warden --validate-config --config FILE ...`
+  and verify intended command decisions before activation. Changing the version
+  number alone does not establish equivalent behavior.
 - Preserve typed parameters through option and path-coordinate matching.
   Add exact symbolic `oneOf` and shared bounded path `glob`; runtime environment
   and filesystem identity remain unknown.
@@ -15,7 +22,11 @@ Contract: https://github.com/agent-guardrails/docs/issues/67
   the checker includes no built-in migrator.
 - Add opt-in `example-tool`/`mktemp` profiles, shared schema vectors, and
   real-checker/consumer batteries.
-  Letter v1 and verdict v3 remain unchanged.
+  Letter v1 and verdict v3 remain unchanged; no new hook release is required.
+- Separate the policy-builder opt-in flag from its optional output filename;
+  flag-only and both flag/filename orders are covered by CLI tests.
+- Pin the accepted configuration v4 contract and verify all 171 canonical
+  policies, including independent token-path and coordinate-path rejection cases.
 
 ## 0.7.0 — quoted parameter option values
 

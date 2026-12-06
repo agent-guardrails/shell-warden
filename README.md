@@ -27,27 +27,25 @@ no long-lived process.
 
 ## Usage
 
-### Released baseline: 0.7.0
+### Released baseline: 0.8.0
 
-The download below uses configuration v3. This branch's v4 implementation is
-unreleased; build it locally and use a v4 policy as described below.
+This release requires configuration v4 and retains the verdict v3 wire format.
 
 Download the archive for your platform and `checksums.txt` from
-[v0.7.0](https://github.com/agent-guardrails/shell-warden/releases/tag/v0.7.0).
+[v0.8.0](https://github.com/agent-guardrails/shell-warden/releases/tag/v0.8.0).
 Verify its SHA-256 against that file before extracting the top-level
 `shell-warden` binary. Archives cover macOS/Linux, arm64/amd64.
 
 Pair this release with
 [@agent-guardrails/opencode-shell-warden-hook 0.4.0](https://github.com/agent-guardrails/opencode-shell-warden-hook/releases/tag/v0.4.0).
-Upgrading from checker 0.6.0 does not require a new hook release or a configuration
-version change. Policies using `expansions.optionValues` require checker 0.7.0;
-older checkers reject that field. Review restrictions selecting only `opaque`:
-supported parameter option values now have `parameter` classification even
-without an expansion grant. Existing grants do not authorize the new context.
-When upgrading from a pre-v3 release, migrate policies to configuration v3 and review the
-[breaking changes](CHANGELOG.md) before activating either component. There is no
-automatic migration or v1/v2 compatibility mode. A Homebrew tap may still select
-an older release; verify its version rather than assuming it installs this pair.
+Upgrading from checker 0.7.0 does not require a new hook release, but existing
+configuration v3 files are rejected. Prepare v4 policies and review the
+[breaking changes](CHANGELOG.md), especially whole-list `arguments.exact` matching.
+There is no built-in migrator or legacy configuration compatibility mode.
+Validate the complete policy set and verify intended command decisions as
+described in [Configuration v4 policies](#configuration-v4-policies) before
+activation. A Homebrew tap may still select an older release; verify its version
+rather than assuming it installs this pair.
 
 ```
 shell-warden [--config FILE]...
