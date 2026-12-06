@@ -1,5 +1,22 @@
 # Release notes
 
+## Unreleased — bounded symbolic paths and configuration v4
+
+Tracking: https://github.com/agent-guardrails/shell-warden/issues/84
+Contract: https://github.com/agent-guardrails/docs/issues/67
+
+- Preserve typed parameters through option and path-coordinate matching.
+  Add exact symbolic `oneOf` and shared bounded path `glob`; runtime environment
+  and filesystem identity remain unknown.
+- Make `arguments.exact` whole-list equality for every action and hint.
+  Preserve prefix/remainder semantics and restrictive uncertainty floors.
+- Require configuration v4 and provide complete-set `--validate-config`.
+  Optional conversion of older policies is manual or AI-assisted owner work;
+  the checker includes no built-in migrator.
+- Add opt-in `example-tool`/`mktemp` profiles, shared schema vectors, and
+  real-checker/consumer batteries.
+  Letter v1 and verdict v3 remain unchanged.
+
 ## 0.7.0 — quoted parameter option values
 
 Release tracking: https://github.com/agent-guardrails/shell-warden/issues/82

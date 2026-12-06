@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Shell-warden config v3 policy builder — builds a policies JSON document from
+// Shell-warden config v4 policy builder — builds a policies JSON document from
 // composable helpers and profile factories. usage:
-//   node policy-builder.mjs [out.jsonc]
+//   node policy-builder.cjs [out.jsonc] [--bounded-symbolic]
+// The flag may appear before or after the optional output filename.
 // See design/shell-warden-config-v2.md in agent-guardrails/docs for the coverage
 // model. Verified against engine 0.3.0 (2026-11-05; 131/132 battery).
 //
@@ -59,7 +60,7 @@ const subProfile = (exe, subs, options, coverage) => {
 const readers = ["ls", "cat", "head", "tail", "grep", "rg", "pwd", "which", "wc", "sort", "uniq", "cut", "diff", "jq", "yq", "file", "stat", "strings", "base64", "md5", "shasum", "column", "du", "df", "tree"]
 
 const config = {
-  version: 3,
+  version: 4,
   defaults: {
     action: "ask",
     message: "command not pre-approved by shell-warden — ask the human",
@@ -299,7 +300,12 @@ const config = {
   ],
 }
 
-const out = process.argv[2] || "policy.jsonc"
+const args = process.argv.slice(2)
+const positional = args.filter(arg => arg !== "--bounded-symbolic")
+if (args.includes("--bounded-symbolic")) {
+  config.profiles.push(...require("./bounded-symbolic-paths.cjs").policy().profiles)
+}
+const out = positional[0] || "policy.jsonc"
 fs.writeFileSync(out, JSON.stringify(config, null, 1))
 const ruleCount = config.profiles.reduce((n, p) => n + p.rules.length, 0)
 console.log("policy written: " + out + " (profiles: " + config.profiles.length + ", rules: " + ruleCount + ")")

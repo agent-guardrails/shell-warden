@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 /// Highest declared option arity (design: "arity zero through four").
 pub const MAX_OPTION_ARITY: u8 = 4;
 
@@ -259,11 +259,13 @@ pub struct PathEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub any: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exact: Option<String>,
+    pub exact: Option<super::value::PolicyPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub within: Option<String>,
+    pub within: Option<super::value::PolicyPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outside: Option<String>,
+    pub outside: Option<super::value::PolicyPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glob: Option<super::value::PolicyPath>,
 }
 
 impl PathEntry {
@@ -273,23 +275,25 @@ impl PathEntry {
             exact: self.exact.clone(),
             within: self.within.clone(),
             outside: self.outside.clone(),
+            glob: self.glob.clone(),
         }
     }
 }
 
-/// Lexical path policy (design §Lexical path policy): exact/within/outside;
-/// trusted roots are explicit absolute lexical config values.
+/// Shared lexical path policy: exact/within/outside/glob on compiled roots.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PathPolicy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub any: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub exact: Option<String>,
+    pub exact: Option<super::value::PolicyPath>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub within: Option<String>,
+    pub within: Option<super::value::PolicyPath>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub outside: Option<String>,
+    pub outside: Option<super::value::PolicyPath>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glob: Option<super::value::PolicyPath>,
 }
 
 /// Closed path-coordinate catalog (design §Closed evidence catalogs) — one
@@ -377,12 +381,26 @@ pub enum RedirectCoverage {
     All { all: Vec<RedirectEntry> },
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-#[serde(untagged)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, untagged)]
 pub enum PathCoverage {
     None { none: bool },
     All { all: Vec<PathEntry> },
+}
+
+impl<'de> Deserialize<'de> for PathCoverage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Selected {
+            None(bool),
+            All(Vec<PathEntry>),
+        }
+        Ok(match Selected::deserialize(deserializer)? {
+            Selected::None(none) => Self::None { none },
+            Selected::All(all) => Self::All { all },
+        })
+    }
 }
 
 /// Positional coordinate source selector: one positional argument `index`
@@ -432,34 +450,79 @@ pub const MAX_REGEX_BYTES: usize = 1024;
 pub const MAX_PATH_BYTES: usize = 4096;
 
 /// Closed string-value selector (design §Action-sensitive matching):
-/// `{"any": true}`, `{"oneOf": [literal, ...]}` or `{"regex": re2-v1}`.
+/// `{"any": true}`, `{"oneOf": [expression, ...]}` or `{"regex": re2-v1}`.
 /// Exactly one discriminator key per selector object; no globs, no coercion.
 #[derive(Debug, Clone, PartialEq, sw_attrs::GrammarDocAttrs)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub enum StringValueSelector {
-    /// Covers any complete literal token, including an empty inline value.
+    /// Value-independent coverage, including supported parameters and empty literals.
     Any,
-    /// Covers one listed literal by exact equality. Non-empty (1..=64) and
-    /// duplicate-free; `"*"` is a literal asterisk (wildcards live in `regex`).
-    OneOf(Vec<String>),
+    /// Exact literal/expression equality. Non-empty (1..=64) and duplicate-free;
+    /// `"*"` is a literal asterisk.
+    OneOf(Vec<super::value::PolicyValue>),
     /// Whole-value `re2-v1` match; compiled when configuration loads.
     Regex(String),
 }
 
-/// Closed lexical path selector: exact / within / outside on absolute lexical
-/// roots (component-boundary semantics of the lexical path policy; no I/O).
+/// Closed lexical path selector on absolute or symbolic roots; no I/O.
 /// One key per selector object; a second key or an array is invalid.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, sw_attrs::GrammarDocAttrs)]
+#[derive(Debug, Clone, Serialize, PartialEq, sw_attrs::GrammarDocAttrs)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[serde(untagged)]
 pub enum PathSelector {
-    Exact { exact: String },
-    Within { within: String },
-    Outside { outside: String },
+    Exact { exact: super::value::PolicyPath },
+    Within { within: super::value::PolicyPath },
+    Outside { outside: super::value::PolicyPath },
+    Glob { glob: super::value::PolicyPath },
+}
+
+impl<'de> Deserialize<'de> for PathSelector {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PathSelector;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("exactly one path selector: exact, within, outside, or glob")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let key = map
+                    .next_key::<String>()?
+                    .ok_or_else(|| serde::de::Error::custom("empty path selector"))?;
+                let selected = match key.as_str() {
+                    "exact" => PathSelector::Exact {
+                        exact: map.next_value()?,
+                    },
+                    "within" => PathSelector::Within {
+                        within: map.next_value()?,
+                    },
+                    "outside" => PathSelector::Outside {
+                        outside: map.next_value()?,
+                    },
+                    "glob" => PathSelector::Glob {
+                        glob: map.next_value()?,
+                    },
+                    _ => {
+                        return Err(serde::de::Error::unknown_field(
+                            &key,
+                            &["exact", "within", "outside", "glob"],
+                        ));
+                    }
+                };
+                if map.next_key::<String>()?.is_some() {
+                    return Err(serde::de::Error::custom("mixed path selector arms"));
+                }
+                Ok(selected)
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
 }
 
 /// Closed token-value selector: one string-value selector, or a lexical path
-/// applied to the literal token. Both arms stay one-level on the wire:
+/// applied to the typed token. Both arms stay one-level on the wire:
 /// `{"any": true}` / `{"oneOf": [...]}` / `{"regex": pattern}` / `{"path": …}`.
 #[derive(Debug, Clone, PartialEq, sw_attrs::GrammarDocAttrs)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -881,15 +944,18 @@ impl<'de> serde::Deserialize<'de> for StringValueSelector {
                         StringValueSelector::Any
                     }
                     StringValueSelectorField::OneOf => {
-                        let one_of: Vec<String> = map.next_value()?;
+                        let one_of: Vec<super::value::PolicyValue> = map.next_value()?;
                         if one_of.is_empty() || one_of.len() > MAX_SELECTOR_ALTERNATIVES {
                             return Err(serde::de::Error::custom(format!(
                                 "oneOf must list 1..={MAX_SELECTOR_ALTERNATIVES} literals"
                             )));
                         }
-                        let mut seen = std::collections::BTreeSet::new();
-                        if !one_of.iter().all(|l| seen.insert(l.clone())) {
-                            return Err(serde::de::Error::custom("oneOf literals must be unique"));
+                        if one_of.iter().enumerate().any(|(i, value)| {
+                            one_of[..i].iter().any(|earlier| earlier.equivalent(value))
+                        }) {
+                            return Err(serde::de::Error::custom(
+                                "oneOf expressions must be unique",
+                            ));
                         }
                         StringValueSelector::OneOf(one_of)
                     }
@@ -1014,15 +1080,18 @@ impl<'de> serde::Deserialize<'de> for TokenSelector {
                         TokenSelector::Str(StringValueSelector::Any)
                     }
                     TokenSelectorField::OneOf => {
-                        let one_of: Vec<String> = map.next_value()?;
+                        let one_of: Vec<super::value::PolicyValue> = map.next_value()?;
                         if one_of.is_empty() || one_of.len() > MAX_SELECTOR_ALTERNATIVES {
                             return Err(serde::de::Error::custom(format!(
                                 "oneOf must list 1..={MAX_SELECTOR_ALTERNATIVES} literals"
                             )));
                         }
-                        let mut seen = std::collections::BTreeSet::new();
-                        if !one_of.iter().all(|l| seen.insert(l.clone())) {
-                            return Err(serde::de::Error::custom("oneOf literals must be unique"));
+                        if one_of.iter().enumerate().any(|(i, value)| {
+                            one_of[..i].iter().any(|earlier| earlier.equivalent(value))
+                        }) {
+                            return Err(serde::de::Error::custom(
+                                "oneOf expressions must be unique",
+                            ));
                         }
                         TokenSelector::Str(StringValueSelector::OneOf(one_of))
                     }
@@ -1968,7 +2037,10 @@ mod tests {
         for (wire, expected) in [
             (
                 json!({ "each": { "oneOf": ["ls", "cat"] } }),
-                TokenSelector::Str(StringValueSelector::OneOf(vec!["ls".into(), "cat".into()])),
+                TokenSelector::Str(StringValueSelector::OneOf(vec![
+                    "ls".parse().unwrap(),
+                    "cat".parse().unwrap(),
+                ])),
             ),
             (
                 json!({ "each": { "any": true } }),
@@ -1981,7 +2053,7 @@ mod tests {
             (
                 json!({ "each": { "path": { "within": "/work/project" } } }),
                 TokenSelector::Path(PathSelector::Within {
-                    within: "/work/project".into(),
+                    within: "/work/project".parse().unwrap(),
                 }),
             ),
         ] {
@@ -2044,7 +2116,7 @@ mod tests {
     fn remainder_and_selector_serialize_canonical() {
         let p = RemainderPolicy::Each {
             each: TokenSelector::Path(PathSelector::Within {
-                within: "/work/project".into(),
+                within: "/work/project".parse().unwrap(),
             }),
         };
         assert_eq!(
@@ -2053,7 +2125,7 @@ mod tests {
         );
         let p2 = RemainderPolicy::None { none: true };
         assert_eq!(serde_json::to_value(&p2).unwrap(), json!({ "none": true }));
-        let t = TokenSelector::Str(StringValueSelector::OneOf(vec!["ls".into()]));
+        let t = TokenSelector::Str(StringValueSelector::OneOf(vec!["ls".parse().unwrap()]));
         assert_eq!(
             serde_json::to_value(&t).unwrap(),
             json!({ "oneOf": ["ls"] })
@@ -2088,8 +2160,8 @@ mod tests {
                 prefix: Some(vec!["git".into(), "push".into()]),
                 remainder: Some(RemainderPolicy::Each {
                     each: TokenSelector::Str(StringValueSelector::OneOf(vec![
-                        "origin".into(),
-                        "main".into()
+                        "origin".parse().unwrap(),
+                        "main".parse().unwrap()
                     ]))
                 }),
                 contains_any: None,
@@ -2107,7 +2179,7 @@ mod tests {
             serde_json::from_value(json!({ "oneOf": ["safe", "readOnly"] })).unwrap();
         assert_eq!(
             s,
-            StringValueSelector::OneOf(vec!["safe".into(), "readOnly".into()])
+            StringValueSelector::OneOf(vec!["safe".parse().unwrap(), "readOnly".parse().unwrap()])
         );
         let s: StringValueSelector = serde_json::from_value(json!({ "regex": "[a-z]+" })).unwrap();
         assert_eq!(s, StringValueSelector::Regex("[a-z]+".into()));
@@ -2174,7 +2246,7 @@ mod tests {
         assert_eq!(
             string,
             TypedValueSelector::String {
-                string: StringValueSelector::OneOf(vec!["readOnly".into()]),
+                string: StringValueSelector::OneOf(vec!["readOnly".parse().unwrap()]),
             }
         );
         let integer = serde_json::from_value::<TypedValueSelector>(
@@ -2213,7 +2285,7 @@ mod tests {
             path,
             TypedValueSelector::Path {
                 path: PathSelector::Within {
-                    within: "/work/project".into()
+                    within: "/work/project".parse().unwrap()
                 }
             }
         );
@@ -2250,7 +2322,7 @@ mod tests {
                 json!({ "path": { "outside": "/work/private" } }),
                 TypedValueSelector::Path {
                     path: PathSelector::Outside {
-                        outside: "/work/private".into(),
+                        outside: "/work/private".parse().unwrap(),
                     },
                 },
             ),
@@ -2339,7 +2411,7 @@ mod tests {
         assert_eq!(
             p,
             PathSelector::Exact {
-                exact: "/work/x".into()
+                exact: "/work/x".parse().unwrap()
             }
         );
         let p: PathSelector =
@@ -2347,7 +2419,7 @@ mod tests {
         assert_eq!(
             p,
             PathSelector::Outside {
-                outside: "/work/project/private".into()
+                outside: "/work/project/private".parse().unwrap()
             }
         );
     }
@@ -2379,7 +2451,7 @@ mod tests {
         assert_eq!(
             exact,
             PathSelector::Exact {
-                exact: "/work/project/README.md".into()
+                exact: "/work/project/README.md".parse().unwrap()
             }
         );
         assert!(
@@ -2488,7 +2560,7 @@ mod tests {
         assert_eq!(
             m.values.unwrap()["file"],
             TokenSelector::Path(PathSelector::Within {
-                within: "/work/project".into(),
+                within: "/work/project".parse().unwrap(),
             })
         );
     }
@@ -2610,8 +2682,8 @@ mod tests {
         assert_eq!(
             t.value,
             Some(StringValueSelector::OneOf(vec![
-                "C".into(),
-                "C.UTF-8".into()
+                "C".parse().unwrap(),
+                "C.UTF-8".parse().unwrap()
             ]))
         );
         assert_eq!(t.prefix, Some(true));

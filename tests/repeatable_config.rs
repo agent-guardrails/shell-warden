@@ -2,7 +2,7 @@
 // Regression coverage: https://github.com/agent-guardrails/shell-warden/issues/51.
 use serde_json::{Value, json};
 use shell_warden::checker::config::{load_paths, load_str};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,7 +46,7 @@ impl Drop for Files {
 
 fn policy(profiles: Vec<Value>) -> Value {
     json!({
-        "version": 3,
+        "version": 4,
         "defaults": {"action": "ask", "redirectPolicy": "no-redirects"},
         "redirectPolicies": {
             "no-redirects": {"redirects": {"none": true}, "paths": {"none": true}}
@@ -208,6 +208,43 @@ fn disjoint_profiles_work_in_both_orders_and_keep_local_rule_and_hint_ids() {
         serde_json::to_value(&load_str(&first_policy.to_string()).unwrap().raw.profiles[0])
             .unwrap()
     );
+}
+
+#[test]
+fn validate_only_checks_complete_v4_sets_without_a_letter_or_verdict() {
+    let f = Files::new();
+    let first = f.write("first.json", &policy(vec![profile("first", "first")]));
+    let second = f.write("second.json", &policy(vec![profile("second", "second")]));
+    let mut input = std::fs::File::open(f.text("unread-stdin", "not a letter")).unwrap();
+    for paths in [vec![&first], vec![&first, &second]] {
+        let mut command = f.cli();
+        command.arg("--validate-config");
+        for path in paths {
+            command.arg("--config").arg(path);
+        }
+        let out = command.stdin(input.try_clone().unwrap()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        assert_eq!(input.stream_position().unwrap(), 0, "stdin was consumed");
+    }
+
+    let mut retired = policy(vec![profile("retired", "retired")]);
+    retired["version"] = json!(3);
+    let retired = f.write("retired.json", &retired);
+    for paths in [
+        vec![retired.as_path()],
+        vec![first.as_path(), retired.as_path()],
+        vec![retired.as_path(), first.as_path()],
+        vec![first.as_path(), first.as_path()],
+    ] {
+        let mut command = f.cli();
+        command.arg("--validate-config");
+        let error = config_error(command, &paths);
+        assert!(
+            paths.iter().any(|p| error.contains(p.to_str().unwrap())),
+            "{error}"
+        );
+    }
 }
 
 #[test]

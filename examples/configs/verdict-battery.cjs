@@ -29,8 +29,8 @@ function checkerBin() {
   return "shell-warden"
 }
 
-function runCase(cfg, { raw }) {
-  const letter = { version: 1, invocation: { id: "battery", sessionID: "battery" }, action: "shell", commands: [{ index: 0, cwd: process.cwd(), raw }] }
+function runCase(cfg, { raw, cwd = "/work/project" }) {
+  const letter = { version: 1, invocation: { id: "battery", sessionID: "battery" }, action: "shell", commands: [{ index: 0, cwd, raw }] }
   // One active response contract; a battery must not silently test an old binary.
   const envelope = JSON.parse(execFileSync(checkerBin(), ["--config", cfg], { encoding: "utf8", input: JSON.stringify(letter), timeout: 15_000 }))
   if (envelope.protocol !== "shell-warden.verdict.v3") throw new Error("expected verdict v3")
@@ -40,10 +40,17 @@ function runCase(cfg, { raw }) {
 const { config, battery } = parseArgs(process.argv)
 const { cases } = JSON.parse(require("node:fs").readFileSync(battery, "utf8"))
 let fails = 0
-for (const { raw, expect } of cases) {
+for (const test of cases) {
+  const { raw, expect, classification, match } = test
   let verdict
   try {
-    verdict = runCase(config, { raw }).verdict
+    const result = runCase(config, test)
+    verdict = result.verdict
+    if (result.commands.length !== 1 || result.commands[0].verdict !== expect
+      || (classification && result.commands[0].classification !== classification)
+      || (match && result.commands[0].match !== match)) {
+      throw new Error(`command contract mismatch: ${JSON.stringify(result.commands)}`)
+    }
   } catch (e) {
     verdict = "CONFIG_ERROR: " + String(e.stderr || e.message).trim().slice(0, 160)
   }

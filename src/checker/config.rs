@@ -1,5 +1,6 @@
-// Config loader + semantic validation (06 §6.1–6.3 plus the v3 additions in
-// 12-contextual-parameters.md, retaining the original
+// Config loader + semantic validation (06 §6.1–6.3, contextual parameters in
+// 12-contextual-parameters.md, and v4 selectors in 13-bounded-symbolic-paths.md).
+// Retaining the original
 // design, design/shell-warden-config-v2.md §Draft closed schema outline and
 // validation): strict, fail-closed. Invalid ⇒ error (bin exits 2 with the
 // message on stderr) — never fall back to defaults.
@@ -684,7 +685,7 @@ fn precompile_fact_test_selectors(e: &FactTest, regexes: &mut RegexCache) -> Res
         Some(TypedValueSelector::String {
             string: StringValueSelector::Regex(pattern),
         }) => regexes.add(pattern),
-        Some(TypedValueSelector::Path { path }) => validate_path_selector(path),
+        Some(TypedValueSelector::Path { .. }) => Ok(()),
         _ => Ok(()),
     }
 }
@@ -711,62 +712,8 @@ fn validate_token_selector(sel: &TokenSelector, regexes: &mut RegexCache) -> Res
     match sel {
         TokenSelector::Str(StringValueSelector::Regex(pattern)) => regexes.add(pattern),
         TokenSelector::Str(_) => Ok(()),
-        TokenSelector::Path(path) => validate_path_selector(path),
+        TokenSelector::Path(_) => Ok(()),
     }
-}
-
-/// Absolute lexical paths on every path-selector arm: a *normalized* absolute
-/// path — no `//`, no `.` / `..` components, no trailing slash. A root like
-/// `/repo/..` normalizes to `/` and would widen coverage; a root like
-/// `//work` shifts component comparison — both are invalid input, not
-/// implicitly normalized.
-fn validate_path_selector(p: &PathSelector) -> Result<(), String> {
-    let (kind, val) = match p {
-        PathSelector::Exact { exact } => ("exact", exact),
-        PathSelector::Within { within } => ("within", within),
-        PathSelector::Outside { outside } => ("outside", outside),
-    };
-    if val.len() > MAX_PATH_BYTES {
-        return Err(format!(
-            "path selector {kind} exceeds {MAX_PATH_BYTES} UTF-8 bytes"
-        ));
-    }
-    if !val.starts_with('/') {
-        return Err(format!(
-            "path selector {kind} root \"{val}\" must be an absolute lexical path"
-        ));
-    }
-    normalized_absolute(val).ok_or_else(|| {
-        format!("path selector {kind} root \"{val}\" is not a normalized absolute lexical path")
-    })?;
-    Ok(())
-}
-
-/// The normalized form of an absolute lexical path, or `None` when the text
-/// falls outside the published pattern (`^/` with no `//`, no `.` / `..`
-/// components). A single trailing slash is boundary-preserved and accepted
-/// (`/repo/` — docs schema `AbsoluteLexicalPath`); `//`, an interior empty
-/// component, `.` and `..` are invalid input, not implicitly normalized.
-fn normalized_absolute(value: &str) -> Option<String> {
-    if !value.starts_with('/') {
-        return None;
-    }
-    if value == "/" {
-        return Some("/".into());
-    }
-    let comps: Vec<&str> = value[1..].split('/').collect();
-    for (i, comp) in comps.iter().enumerate() {
-        match *comp {
-            // `//` (an empty component anywhere except the single trailing
-            // boundary) shifts component comparison — invalid input; a `.` or
-            // `..` component is invalid outright
-            "." | ".." => return None,
-            "" if i + 1 == comps.len() => {}
-            "" => return None,
-            _ => {}
-        }
-    }
-    Some(format!("/{}", comps[..comps.len() - 1].join("/")))
 }
 
 // ── path coordinate selectors: one closed arm + option-grammar closure ──────
@@ -1229,40 +1176,20 @@ fn validate_redirect_path_coverage(c: &PathCoverage) -> Result<(), String> {
     Ok(())
 }
 
-/// Lexical path policy: exactly one selector; trusted roots are absolute *and*
-/// normalized (no `//`, no `.`/`..` components), within the schema's
-/// `AbsoluteLexicalPath` byte cap (4096) — a non-normalized root would
-/// silently widen coverage.
+/// Exactly one path selector. PolicyPath compiles normalized absolute/symbolic
+/// roots at deserialization, under the shared 4096-byte policy bound.
 fn validate_path_policy(p: &PathPolicy) -> Result<(), String> {
     let set = p.exact.is_some() as u8
         + p.within.is_some() as u8
         + p.outside.is_some() as u8
+        + p.glob.is_some() as u8
         + p.any.is_some() as u8;
     if set != 1 || p.any == Some(false) {
         return Err(
-            "path policy must select exactly one of any:true/exact/within/outside".to_string(),
+            "path policy must select exactly one of any:true/exact/within/outside/glob".to_string(),
         );
     }
-    for root in ["exact", "within", "outside"] {
-        let val = match root {
-            "exact" => p.exact.as_deref().unwrap_or("/"),
-            "within" => p.within.as_deref().unwrap_or("/"),
-            _ => p.outside.as_deref().unwrap_or("/"),
-        };
-        if val.len() > MAX_PATH_BYTES {
-            return Err(format!(
-                "path policy {root} root exceeds {MAX_PATH_BYTES} UTF-8 bytes"
-            ));
-        }
-        if !val.starts_with('/') {
-            return Err(format!(
-                "path policy {root} root \"{val}\" must be an absolute lexical path"
-            ));
-        }
-        normalized_absolute(val).ok_or_else(|| {
-            format!("path policy {root} root \"{val}\" is not a normalized absolute lexical path")
-        })?;
-    }
+    // Each PolicyPath was already compiled and validated at deserialization.
     Ok(())
 }
 
@@ -1768,13 +1695,13 @@ fn validate_typed_value_selector(
             }
             Ok(())
         }
-        TypedValueSelector::Path { path } => {
+        TypedValueSelector::Path { .. } => {
             if fact_type != VT::Path {
                 return Err(format!(
                     "typed fact selector `path` applies only to path facts (catalog type {fact_type:?})"
                 ));
             }
-            validate_path_selector(path)
+            Ok(())
         }
     }
 }
@@ -1886,7 +1813,7 @@ mod tests {
     #[test]
     fn duplicate_remainder_keys_never_collapse() {
         const CFG: &str = r#"{
-  "version": 3,
+  "version": 4,
   "defaults": { "action": "ask" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [{ "id": "git", "executables": ["git"], "options": {}, "rules": [{
@@ -1908,7 +1835,7 @@ mod tests {
     #[test]
     fn duplicate_none_keys_rejected() {
         const CFG: &str = r#"{
-  "version": 3,
+  "version": 4,
   "defaults": { "action": "ask" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [{ "id": "git", "executables": ["git"], "options": {}, "rules": [{
@@ -1931,7 +1858,7 @@ mod tests {
     fn duplicate_map_keys_rejected_in_both_orders() {
         let permissive_then_restrictive = load_str(
             r#"{
-  "version": 3,
+  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "p" },
   "redirectPolicies": {
     "p": { "redirects": { "none": true }, "paths": { "none": true } },
@@ -1942,7 +1869,7 @@ mod tests {
         );
         let restrictive_then_permissive = load_str(
             r#"{
-  "version": 3,
+  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "p" },
   "redirectPolicies": {
     "p": { "redirects": { "none": true }, "paths": { "all": [{ "coordinate": { "redirect": { "operator": ">", "sourceFd": "default", "occurrence": "all" } }, "within": "/repo/safe" }] } },
@@ -1968,13 +1895,13 @@ mod tests {
     #[test]
     fn duplicate_top_level_and_struct_keys_rejected() {
         let Err(dup_version) =
-            load_str(r#"{ "version": 3, "version": 3, "defaults": { "action": "ask" } }"#)
+            load_str(r#"{ "version": 4, "version": 4, "defaults": { "action": "ask" } }"#)
         else {
             panic!("duplicate top-level key must reject");
         };
         assert!(dup_version.contains("config invalid"), "{dup_version}");
         let Err(dup_defaults) = load_str(
-            r#"{ "version": 3, "defaults": { "action": "ask" }, "defaults": { "action": "ask" } }"#,
+            r#"{ "version": 4, "defaults": { "action": "ask" }, "defaults": { "action": "ask" } }"#,
         ) else {
             panic!("duplicate struct key must reject");
         };
@@ -1989,7 +1916,7 @@ mod tests {
     /// tests/pipeline_tests.rs).
     #[test]
     fn trailing_json_after_first_value_rejected() {
-        const VALID: &str = r#"{ "version": 3, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#;
+        const VALID: &str = r#"{ "version": 4, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#;
         for (name, suffix) in [
             ("trailing second object", r#" {"x":1}"#),
             ("trailing scalar", " 42"),
@@ -2016,7 +1943,7 @@ mod tests {
     fn required_config_fields_reject_omission_at_the_parse_boundary() {
         assert!(
             load_str(
-                r#"{ "version": 3, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#,
+                r#"{ "version": 4, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#,
             )
             .is_ok(),
             "the control with every required field present must load"
@@ -2024,27 +1951,27 @@ mod tests {
         for (name, config, missing) in [
             (
                 "omitted defaults",
-                r#"{ "version": 3, "redirectPolicies": {}, "profiles": [] }"#,
+                r#"{ "version": 4, "redirectPolicies": {}, "profiles": [] }"#,
                 "defaults",
             ),
             (
                 "omitted redirectPolicies",
-                r#"{ "version": 3, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "profiles": [] }"#,
+                r#"{ "version": 4, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "profiles": [] }"#,
                 "redirectPolicies",
             ),
             (
                 "omitted profiles",
-                r#"{ "version": 3, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {} }"#,
+                r#"{ "version": 4, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {} }"#,
                 "profiles",
             ),
             (
                 "omitted defaults.action",
-                r#"{ "version": 3, "defaults": { "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#,
+                r#"{ "version": 4, "defaults": { "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#,
                 "action",
             ),
             (
                 "omitted defaults.redirectPolicy",
-                r#"{ "version": 3, "defaults": { "action": "ask" }, "redirectPolicies": {}, "profiles": [] }"#,
+                r#"{ "version": 4, "defaults": { "action": "ask" }, "redirectPolicies": {}, "profiles": [] }"#,
                 "redirectPolicy",
             ),
             ("empty config", "{}", "version"),
@@ -2063,14 +1990,14 @@ mod tests {
         // `defaults.message`
         assert!(
             load_str(
-                r#"{ "version": 3, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#,
+                r#"{ "version": 4, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#,
             )
             .is_ok(),
             "absent limits keeps the engine-cap defaults"
         );
         assert!(
             load_str(
-                r#"{ "version": 3, "defaults": { "action": "ask", "redirectPolicy": "no-redirects", "message": "m" }, "redirectPolicies": {}, "profiles": [] }"#,
+                r#"{ "version": 4, "defaults": { "action": "ask", "redirectPolicy": "no-redirects", "message": "m" }, "redirectPolicies": {}, "profiles": [] }"#,
             )
             .is_ok(),
             "defaults.message stays optional"
@@ -2084,11 +2011,11 @@ mod tests {
         };
         assert!(e.contains("config invalid"), "{e}");
         let Err(e) = load_str(
-            r#"{ "version": 4, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#,
+            r#"{ "version": 3, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#,
         ) else {
             panic!("wrong version must reject");
         };
-        assert!(e.contains("version must be 3"), "{e}");
+        assert!(e.contains("version must be 4"), "{e}");
     }
 
     // ── Fixed option arity + option-value selectors (issue 32) ──────────────
@@ -2132,7 +2059,7 @@ mod tests {
         let blob = cargo_profile(name_spec, rename_spec, options_json);
         format!(
             r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{blob}]
@@ -2161,7 +2088,7 @@ mod tests {
     fn sed_fact_config_facts(facts: &str) -> String {
         format!(
             r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -2205,7 +2132,7 @@ mod tests {
     fn nested_probe_config(nested: &str) -> String {
         format!(
             r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -2311,7 +2238,7 @@ mod tests {
     #[test]
     fn nested_part_test_requires_at_least_one_selector() {
         let ask_deny = r#"{
-  "version": 3,
+  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [{
@@ -2584,7 +2511,7 @@ mod tests {
         );
         // the same rule guards redirect-policy path roots
         let Err(err) = load_str(
-            r#"{ "version": 3,
+            r#"{ "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "p": { "redirects": { "all": [{ "sourceFd": "default", "operator": ">", "occurrence": "all", "target": { "kind": "literalPath" } }] },
     "paths": { "all": [{ "coordinate": { "redirect": { "operator": ">", "sourceFd": "default", "occurrence": "all" } }, "within": "/tmp//x" }] } } },
@@ -2592,7 +2519,7 @@ mod tests {
         ) else {
             panic!("a redirect policy path root with // must reject");
         };
-        assert!(err.contains("normalized absolute lexical path"), "{err}");
+        assert!(err.contains("normalized lexical path"), "{err}");
     }
 
     /// A pathSources `optionValue` coordinate must name a declared canonical
@@ -2604,7 +2531,7 @@ mod tests {
         let base = |option_lines: &str, ordinal: u32| {
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -2648,7 +2575,7 @@ mod tests {
         let rule_config = |coordinate: &str| {
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -2658,7 +2585,7 @@ mod tests {
       "rules": [{{
         "id": "deny-file-path", "action": "deny",
         "match": {{
-          "arguments": {{ "exact": ["run"] }},
+          "arguments": {{ "prefix": ["run"] }},
           "paths": {{ "any": [{{ "coordinate": {coordinate}, "within": "/etc" }}] }}
         }}
       }}]
@@ -2697,7 +2624,7 @@ mod tests {
         // the same closure applies to an allow rule's paths entries
         let allow_config = format!(
             r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -2735,7 +2662,7 @@ mod tests {
     #[test]
     fn zero_occurrence_selector_rejected() {
         // ...in a pathSources optionValue coordinate
-        let bad_source = r#"{ "version": 3,
+        let bad_source = r#"{ "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [{ "id": "cargo", "executables": ["cargo"],
@@ -2745,7 +2672,7 @@ mod tests {
         expect_invalid("optionValue occurrence 0", bad_source, "1-based");
         // ...in a redirect policy entry's occurrence (the untagged redirect
         // coverage arm reports a generic union failure, still fail-closed)
-        let bad_redirect = r#"{ "version": 3,
+        let bad_redirect = r#"{ "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "p": { "redirects": { "all": [{ "sourceFd": "default", "operator": ">", "occurrence": 0, "target": { "kind": "literalPath" } }] },
     "paths": { "all": [{ "coordinate": { "redirect": { "operator": ">", "sourceFd": "default", "occurrence": "all" } }, "within": "/tmp" }] } } },
@@ -2757,7 +2684,7 @@ mod tests {
         );
         // ...in an ask/deny RedirectTest's occurrence (match.redirects arm,
         // the same fail-closed parse rejection as every other occurrence arm)
-        let bad_test = r#"{ "version": 3,
+        let bad_test = r#"{ "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [{ "id": "git", "executables": ["git"], "rules": [
@@ -2775,7 +2702,7 @@ mod tests {
         let rule = |occurrence: &str| {
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{ "id": "git", "executables": ["git"], "rules": [
@@ -2811,7 +2738,7 @@ mod tests {
                 .unwrap_or_default();
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -2886,7 +2813,7 @@ mod tests {
             };
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -2927,7 +2854,7 @@ mod tests {
         let source_config = |env_coordinate: &str| {
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -2962,7 +2889,7 @@ mod tests {
         let alias_config = |alias_literal: &str| {
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -3008,7 +2935,7 @@ mod tests {
         let arity_config = |arity: u32| {
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -3047,7 +2974,7 @@ mod tests {
     fn path_policy_config(arm: &str, root: &str) -> String {
         format!(
             r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -3322,7 +3249,7 @@ mod tests {
     #[test]
     fn sed_compatibility_table_rejects_unknown_option() {
         let bad = r#"{
-  "version": 3,
+  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [{
@@ -3336,7 +3263,7 @@ mod tests {
         expect_invalid("non-modeled sed option", bad, "compatibility table");
         // the read-only table entries themselves are recognized canonical ids
         let good = r#"{
-  "version": 3,
+  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [{
@@ -3364,7 +3291,7 @@ mod tests {
     fn sed_fact_coordinate_config(coordinate: &str, paths: &str) -> String {
         format!(
             r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -3464,7 +3391,7 @@ mod tests {
     fn sed_fact_config_environment(env: &str) -> String {
         format!(
             r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -3548,7 +3475,7 @@ mod tests {
         let deny_config = |env: &str| {
             format!(
                 r#"{{
-  "version": 3,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{

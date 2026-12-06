@@ -14,9 +14,11 @@ fn main() {
 fn run() -> i32 {
     // Explicit files assemble disjoint profiles, never last-file-wins.
     let mut config_paths = Vec::new();
+    let mut validate_only = false;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--validate-config" => validate_only = true,
             "--config" => match args.next() {
                 Some(p) => config_paths.push(p),
                 None => {
@@ -36,6 +38,7 @@ fn run() -> i32 {
                                     Explicit files suppress the XDG/HOME default config path.\n\
                                     Any invalid file rejects the whole set (exit 2, empty stdout).\n\
                      --version      Print version.\n\
+                     --validate-config Validate the complete --config set without reading a letter.\n\
                      --help, -h     Print help.",
                     protocol = checker::verdict::PROTOCOL,
                 );
@@ -81,6 +84,9 @@ fn run() -> i32 {
             return 2;
         }
     };
+    if validate_only {
+        return 0;
+    }
 
     // letter on stdin (02 §2.2); oversize/invalid ⇒ usage failure (exit 1)
     let mut buf = Vec::new();

@@ -11,7 +11,7 @@ use shell_warden::checker::verdict::VerdictEnvelope;
 
 fn policy(profiles: Vec<Value>) -> Value {
     json!({
-        "version": 3,
+        "version": 4,
         "defaults": {"action": "ask", "redirectPolicy": "no-redirects"},
         "redirectPolicies": {
             "no-redirects": {"redirects": {"none": true}, "paths": {"none": true}}
