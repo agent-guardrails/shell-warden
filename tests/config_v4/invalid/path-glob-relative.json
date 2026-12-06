@@ -65,7 +65,7 @@
                       "remainder": true
                     }
                   },
-                  "glob": "tmp/*"
+                  "any": true
                 }
               ]
             },

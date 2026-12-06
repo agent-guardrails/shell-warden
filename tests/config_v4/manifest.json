@@ -374,7 +374,15 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-exact-relative.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-exact-dot.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-policy-exact-dot.json",
       "valid": false
     },
     {
@@ -382,11 +390,23 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-exact-parent.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-exact-doubled.json",
       "valid": false
     },
     {
+      "path": "invalid/path-policy-exact-doubled.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-exact-not-path.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-policy-exact-not-path.json",
       "valid": false
     },
     {
@@ -398,7 +418,16 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-exact-overflow.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-exact-byte-overflow.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/path-policy-exact-byte-overflow.json",
       "valid": false,
       "schemaValid": true
     },
@@ -431,7 +460,15 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-within-relative.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-within-dot.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-policy-within-dot.json",
       "valid": false
     },
     {
@@ -439,11 +476,23 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-within-parent.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-within-doubled.json",
       "valid": false
     },
     {
+      "path": "invalid/path-policy-within-doubled.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-within-not-path.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-policy-within-not-path.json",
       "valid": false
     },
     {
@@ -455,7 +504,16 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-within-overflow.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-within-byte-overflow.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/path-policy-within-byte-overflow.json",
       "valid": false,
       "schemaValid": true
     },
@@ -488,7 +546,15 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-outside-relative.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-outside-dot.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-policy-outside-dot.json",
       "valid": false
     },
     {
@@ -496,11 +562,23 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-outside-parent.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-outside-doubled.json",
       "valid": false
     },
     {
+      "path": "invalid/path-policy-outside-doubled.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-outside-not-path.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-policy-outside-not-path.json",
       "valid": false
     },
     {
@@ -512,7 +590,16 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-outside-overflow.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-outside-byte-overflow.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/path-policy-outside-byte-overflow.json",
       "valid": false,
       "schemaValid": true
     },
@@ -545,7 +632,15 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-glob-relative.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-glob-dot.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-policy-glob-dot.json",
       "valid": false
     },
     {
@@ -553,11 +648,23 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-glob-parent.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-glob-doubled.json",
       "valid": false
     },
     {
+      "path": "invalid/path-policy-glob-doubled.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-glob-not-path.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-policy-glob-not-path.json",
       "valid": false
     },
     {
@@ -569,7 +676,16 @@
       "valid": false
     },
     {
+      "path": "invalid/path-policy-glob-overflow.json",
+      "valid": false
+    },
+    {
       "path": "invalid/path-glob-byte-overflow.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/path-policy-glob-byte-overflow.json",
       "valid": false,
       "schemaValid": true
     },

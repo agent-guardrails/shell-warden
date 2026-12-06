@@ -65,7 +65,7 @@
                       "remainder": true
                     }
                   },
-                  "exact": "/tmp/*/../a"
+                  "any": true
                 }
               ]
             },

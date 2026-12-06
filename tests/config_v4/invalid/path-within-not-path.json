@@ -65,7 +65,7 @@
                       "remainder": true
                     }
                   },
-                  "within": "${HOME}-backup"
+                  "any": true
                 }
               ]
             },

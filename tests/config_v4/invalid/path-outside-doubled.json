@@ -65,7 +65,7 @@
                       "remainder": true
                     }
                   },
-                  "outside": "$HOME//a"
+                  "any": true
                 }
               ]
             },

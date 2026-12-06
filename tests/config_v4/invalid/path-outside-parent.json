@@ -65,7 +65,7 @@
                       "remainder": true
                     }
                   },
-                  "outside": "/tmp/*/../a"
+                  "any": true
                 }
               ]
             },
