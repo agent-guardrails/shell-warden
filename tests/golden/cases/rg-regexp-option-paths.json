@@ -1,0 +1,27 @@
+{
+  "config": "positional-range-deny.json",
+  "letter": {
+    "version": 1,
+    "invocation": { "id": "rg:regexp", "sessionID": "s1" },
+    "action": "shell",
+    "commands": [
+      { "index": 0, "raw": "rg -e first -e second -g '*.rs' relative /repo", "cwd": "/repo" },
+      { "index": 1, "raw": "rg --regexp=first --regexp second --glob='*.rs' /repo /other", "cwd": "/repo" },
+      { "index": 2, "raw": "rg --regexp=pattern", "cwd": "/repo" },
+      { "index": 3, "raw": "rg -e", "cwd": "/repo" }
+    ]
+  },
+  "expect": {
+    "protocol": "shell-warden.verdict.v3",
+    "result": {
+      "verdict": "deny",
+      "message": "Use absolute search paths.",
+      "commands": [
+        { "index": 0, "verdict": "deny", "ruleId": "rg/relative-path-with-regexp" },
+        { "index": 1, "verdict": "ask", "classification": "static" },
+        { "index": 2, "verdict": "ask", "classification": "static" },
+        { "index": 3, "verdict": "ask", "classification": "invalid" }
+      ]
+    }
+  }
+}

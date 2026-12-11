@@ -593,24 +593,14 @@ fn path_coordinates(
     };
     for sel in &prof.path_sources {
         if let Some(pc) = &sel.argument {
-            // `{index}` selects that one positional; `{index, remainder: true}`
-            // selects the positionals from the index onwards (inclusive).
-            let (start, remainder) = (pc.index, pc.remainder);
-            let positionals: Vec<(u32, &ArgToken)> = if remainder {
-                parsed
-                    .positionals
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k as u32 >= start)
-                    .map(|(k, t)| (k as u32, t))
-                    .collect()
-            } else if (start as usize) < parsed.positionals.len() {
-                vec![(start, &parsed.positionals[start as usize])]
-            } else {
-                Vec::new()
-            };
-            for (k, tok) in positionals {
-                push(PathSourceTag::Argument { index: k }, tok.clone(), &mut out);
+            for (index, tok) in pc.select(&parsed.positionals) {
+                push(
+                    PathSourceTag::Argument {
+                        index: index as u32,
+                    },
+                    tok.clone(),
+                    &mut out,
+                );
             }
         }
         if let Some(ov) = &sel.option_value {

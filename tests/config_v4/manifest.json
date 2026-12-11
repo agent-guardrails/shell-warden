@@ -700,6 +700,168 @@
     {
       "path": "invalid/glob-null.json",
       "valid": false
+    },
+    {
+      "path": "valid/arguments-any-not-suffix.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-single.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-explicit-single.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-max-index.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-ask.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-hint.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-conjunctive-prefix.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-conjunctive-exact.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-conjunctive-contains.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-any.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-one-of.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-path.json",
+      "valid": true
+    },
+    {
+      "path": "valid/arguments-any-not-path-glob.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/arguments-any-not-missing-index.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-negative-index.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-fractional-index.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-overflow-index.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-string-index.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-null-index.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-null-remainder.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-unknown-coordinate.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-missing-coordinate.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-null-coordinate.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-missing-value.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-null-value.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-empty-selector.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-null-regex.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-mixed-selector.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-false-any.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-empty-one-of.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-duplicate-one-of.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-invalid-expression.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-relative-path.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-lookaround.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-invalid-regex.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/arguments-any-not-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-unknown-field.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-ordinary-remainder.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/arguments-any-not-exact-and-prefix.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/arguments-any-not-on-allow.json",
+      "valid": false
     }
   ]
 }

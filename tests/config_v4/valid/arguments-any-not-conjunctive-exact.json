@@ -1,0 +1,59 @@
+{
+  "version": 4,
+  "defaults": {
+    "action": "ask",
+    "redirectPolicy": "none"
+  },
+  "redirectPolicies": {
+    "none": {
+      "redirects": {
+        "none": true
+      },
+      "paths": {
+        "none": true
+      }
+    }
+  },
+  "profiles": [
+    {
+      "id": "ls",
+      "executables": [
+        "ls"
+      ],
+      "options": {},
+      "analyzer": "generic-v1",
+      "pathSources": [
+        {
+          "argument": {
+            "index": 0,
+            "remainder": true
+          }
+        }
+      ],
+      "rules": [
+        {
+          "id": "restriction",
+          "action": "deny",
+          "match": {
+            "arguments": {
+              "anyNot": {
+                "coordinate": {
+                  "index": 1,
+                  "remainder": true
+                },
+                "value": {
+                  "regex": "/(?:.|\\n)*"
+                }
+              },
+              "exact": [
+                "pattern",
+                "relative"
+              ]
+            }
+          },
+          "message": "A selected argument fails the required value selector."
+        }
+      ]
+    }
+  ]
+}
