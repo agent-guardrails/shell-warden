@@ -641,10 +641,13 @@ fn compile_config_regexes(raw: &RawConfig) -> Result<RegexCache, String> {
 }
 
 fn precompile_match_selectors(m: &Match, regexes: &mut RegexCache) -> Result<(), String> {
-    if let Some(a) = &m.arguments
-        && let Some(RemainderPolicy::Each { each }) = &a.remainder
-    {
-        validate_token_selector(each, regexes)?;
+    if let Some(a) = &m.arguments {
+        if let Some(RemainderPolicy::Each { each }) = &a.remainder {
+            validate_token_selector(each, regexes)?;
+        }
+        if let Some(any_not) = &a.any_not {
+            validate_token_selector(&any_not.value, regexes)?;
+        }
     }
     if let Some(o) = &m.options {
         if let Some(values) = &o.values {
@@ -1235,13 +1238,17 @@ fn validate_ordinary_match_shape(m: &Match) -> Result<(), String> {
         if a.exact.is_some() && a.prefix.is_some() {
             return Err("arguments.exact and arguments.prefix are mutually exclusive".to_string());
         }
-        if a.prefix.is_some() && a.remainder.is_some() {
-            return Err("arguments.remainder is an allow-only coverage form".to_string());
-        }
         if a.exact.is_some() && a.remainder.is_some() {
             return Err("arguments.exact must not carry a remainder".to_string());
         }
-        if a.exact.is_none() && a.prefix.is_none() && a.contains_any.is_none() {
+        if a.remainder.is_some() {
+            return Err("arguments.remainder is an allow-only coverage form".to_string());
+        }
+        if a.exact.is_none()
+            && a.prefix.is_none()
+            && a.contains_any.is_none()
+            && a.any_not.is_none()
+        {
             return Err("empty arguments matcher".to_string());
         }
     }
@@ -1377,12 +1384,15 @@ fn validate_allow_match(
             "allow classification may only select complete or parameter evidence".to_string(),
         );
     }
-    // arguments: exactly one of exact | (prefix && remainder), no containsAny
+    // Arguments: exactly one of exact | (prefix && remainder), no ordinary predicates.
     let Some(args) = &m.arguments else {
         return Err("allow requires an explicit arguments policy".to_string());
     };
     if args.contains_any.is_some() {
         return Err("arguments.containsAny is unavailable to allow".to_string());
+    }
+    if args.any_not.is_some() {
+        return Err("arguments.anyNot is unavailable to allow".to_string());
     }
     let exact = args.exact.is_some();
     let prefix = args.prefix.is_some();

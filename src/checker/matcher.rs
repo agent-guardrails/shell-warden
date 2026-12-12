@@ -296,7 +296,7 @@ pub fn predicate_result(m: &grammar::Match, f: &PartFacts) -> Predicate {
         result = result.and_then(|| Predicate::known(glob(&f.part.raw, raw)));
     }
     if let Some(a) = &m.arguments {
-        result = result.and_then(|| arguments_result(a, f.positionals));
+        result = result.and_then(|| arguments_result(a, f));
     }
     if let Some(o) = &m.options {
         result = result.and_then(|| options_result(o, f));
@@ -321,11 +321,12 @@ pub fn predicate_result(m: &grammar::Match, f: &PartFacts) -> Predicate {
     result
 }
 
-/// V4 exact matches the entire list for every action; prefix matches its start.
-fn arguments_result(a: &grammar::ArgumentsMatcher, positionals: &[ArgToken]) -> Predicate {
-    if a.exact.is_some() && (a.prefix.is_some() || a.remainder.is_some()) {
+/// Ordinary exact matches the entire list; prefix matches its start.
+fn arguments_result(a: &grammar::ArgumentsMatcher, f: &PartFacts) -> Predicate {
+    if a.remainder.is_some() || (a.exact.is_some() && a.prefix.is_some()) {
         return Predicate::NoMatch;
     }
+    let positionals = f.positionals;
     let mut result = Predicate::Match;
     for (kind, expected) in [("exact", &a.exact), ("prefix", &a.prefix)] {
         if let Some(expected) = expected {
@@ -358,6 +359,20 @@ fn arguments_result(a: &grammar::ArgumentsMatcher, positionals: &[ArgToken]) -> 
                         Predicate::unknown(format!("/arguments/containsAny/{i}"))
                     }
                 })
+            }))
+        });
+    }
+    if let Some(any_not) = &a.any_not {
+        result = result.and_then(|| {
+            Predicate::any(any_not.coordinate.select(positionals).map(|(_, token)| {
+                token_value_result(
+                    &any_not.value,
+                    token.value(),
+                    f.regexes,
+                    f.cwd,
+                    "/arguments/anyNot/value",
+                )
+                .negate()
             }))
         });
     }

@@ -1,1 +1,2 @@
 Runner extension: if expect.message is prefixed by 'contains:' the runner does a substring check.
+An optional top-level config filename selects a checker config from examples/configs; the default is shell-warden.example.jsonc.

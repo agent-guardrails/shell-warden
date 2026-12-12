@@ -320,6 +320,16 @@ impl PositionalCoordinate {
     pub fn is_remainder_form(&self) -> bool {
         self.remainder
     }
+
+    /// Select one positional or its inclusive suffix, retaining the original indices.
+    pub(super) fn select<T>(self, positionals: &[T]) -> impl Iterator<Item = (usize, &T)> {
+        let count = if self.remainder { positionals.len() } else { 1 };
+        positionals
+            .iter()
+            .enumerate()
+            .skip(self.index as usize)
+            .take(count)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -403,9 +413,9 @@ impl<'de> Deserialize<'de> for PathCoverage {
     }
 }
 
-/// Positional coordinate source selector: one positional argument `index`
-/// (0-based) plus an optional `remainder: true` flag selecting the
-/// remainder arguments after the index (docs fixture
+/// Positional coordinate: one positional argument `index` (0-based) plus
+/// an optional `remainder: true` flag selecting the suffix starting at
+/// that index (docs fixture
 /// `PositionalCoordinate/index-and-remainder.json`).
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, sw_attrs::GrammarDocAttrs)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -415,8 +425,8 @@ pub struct PositionalCoordinate {
     pub remainder: bool,
 }
 
-/// Positional-argument matcher. `prefix` requires an explicit `remainder`;
-/// `exact` must not carry one.
+/// Positional-argument matcher. Only allow uses `remainder` with `prefix`;
+/// `containsAny` and `anyNot` are ordinary predicates.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ArgumentsMatcher {
@@ -429,6 +439,16 @@ pub struct ArgumentsMatcher {
     /// Existential test: any positional token matches one of these globs.
     #[serde(default)]
     pub contains_any: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_not: Option<PositionalRangePredicate>,
+}
+
+/// Existential test: a positional selected by `coordinate` fails `value`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PositionalRangePredicate {
+    pub coordinate: PositionalCoordinate,
+    pub value: TokenSelector,
 }
 
 /// Cover the remaining positional arguments after `prefix`: `{none: true}` = no
@@ -2165,6 +2185,7 @@ mod tests {
                     ]))
                 }),
                 contains_any: None,
+                any_not: None,
             }
         );
     }
