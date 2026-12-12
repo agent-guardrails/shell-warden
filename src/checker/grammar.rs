@@ -810,6 +810,19 @@ pub struct NestedPartTest {
 /// `profileId | "none"`).
 pub const NESTED_PROFILE_NONE: &str = "none";
 
+/// Opt-in interpreter invocation recognition.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum InvocationMode {
+    BashNoexecV1,
+}
+
+/// Allow-only constraint over the entire decoded argv after the executable.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ArgvMatcher {
+    pub exact: Vec<String>,
+}
+
 /// Per-executable profile; included in the structural drift gate alongside
 /// option grammars. Executable spelling semantics are validated separately.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -819,6 +832,12 @@ pub struct Profile {
     /// Exact decoded head spellings: bare names or normalized absolute POSIX
     /// paths. Distinct basenames form a singleton or one complete catalog group.
     pub executables: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub invocation_mode: Option<InvocationMode>,
     /// Canonical option ID → aliases + arity (+inline form permission).
     #[serde(default)]
     pub options: std::collections::BTreeMap<String, OptionSpec>,
@@ -1897,11 +1916,50 @@ pub struct Hint {
 
 // ── Match vocabulary ─────────────────────────────────────────────────────────
 
+impl<'de> Deserialize<'de> for ArgvMatcher {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectOnly;
+
+        impl<'de> serde::de::Visitor<'de> for ObjectOnly {
+            type Value = ArgvMatcher;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an argv object with one required `exact` array")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields {
+                    exact: Vec<String>,
+                }
+
+                let Fields { exact } =
+                    Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(ArgvMatcher { exact })
+            }
+        }
+
+        // A derived struct deserializer also accepts positional arrays.
+        // Only the named object form is part of the config grammar.
+        deserializer.deserialize_map(ObjectOnly)
+    }
+}
+
 /// One closed `match` object (design §Action-sensitive matching and emitted
 /// votes): written once, meaning depends on the action.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Match {
+    #[serde(
+        default,
+        deserialize_with = "present_not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub argv: Option<ArgvMatcher>,
     #[serde(default)]
     pub arguments: Option<ArgumentsMatcher>,
     #[serde(default)]

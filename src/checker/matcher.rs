@@ -970,6 +970,14 @@ pub fn allow_covers(
         failures.push(CoverageCode::AllowEvidenceNotComplete);
         return Err(failures);
     }
+    if let Some(argv) = &m.argv {
+        let actual = ctx.part.argv.get(1..).unwrap_or_default();
+        if let Err(code) = exact_covers_args(&argv.exact, actual) {
+            failures.push(code);
+        }
+    } else if ctx.part.requires_exact_argv() {
+        failures.push(CoverageCode::AllowCoverageMissing);
+    }
     if m.classification
         .is_some_and(|c| c != state_class(ctx.part.state))
     {

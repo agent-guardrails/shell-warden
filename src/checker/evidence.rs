@@ -138,6 +138,10 @@ pub struct Part {
     /// Analyzer facts (filled by the pipeline stage after profile selection).
     pub facts: Vec<FactObs>,
     pub state: EvidenceState,
+    /// Literal Bash syntax-check invocation, opaque only because extraction
+    /// does not enable the profile mode. Inherited observations can still
+    /// prevent activation.
+    pub bash_noexec_candidate: bool,
     /// `--` boundary position: option recognition ends here; every token
     /// after it is a positional argument. None = no `--` seen.
     pub dashdash: Option<usize>,
@@ -146,6 +150,12 @@ pub struct Part {
 impl Part {
     pub fn is_complete(&self) -> bool {
         matches!(self.state, EvidenceState::Complete)
+    }
+
+    pub(super) fn requires_exact_argv(&self) -> bool {
+        // Candidates are opaque in extraction and can only become complete
+        // by activating the invocation mode in the pipeline.
+        self.bash_noexec_candidate && self.is_complete()
     }
 }
 
