@@ -69,7 +69,7 @@
       "valid": true
     },
     {
-      "path": "invalid/retired-v2.json",
+      "path": "invalid/unsupported-version.json",
       "valid": false
     },
     {
@@ -283,10 +283,6 @@
       "path": "invalid/executable-utf8-byte-overflow.json",
       "valid": false,
       "schemaValid": true
-    },
-    {
-      "path": "invalid/retired-v3.json",
-      "valid": false
     },
     {
       "path": "valid/expression-symbolic.json",
@@ -862,6 +858,97 @@
     {
       "path": "invalid/arguments-any-not-on-allow.json",
       "valid": false
+    },
+    {
+      "path": "valid/argv-empty.json",
+      "valid": true
+    },
+    {
+      "path": "valid/argv-ordered.json",
+      "valid": true
+    },
+    {
+      "path": "valid/argv-literal.json",
+      "valid": true
+    },
+    {
+      "path": "valid/argv-repeated.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/argv-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-missing-exact.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-null-exact.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-non-string.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-prefix.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-unknown-key.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-ask.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-deny.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-hint.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-incomplete-coverage.json",
+      "valid": false
+    },
+    {
+      "path": "valid/bash-noexec.json",
+      "valid": true
+    },
+    {
+      "path": "valid/bash-noexec-delimiter.json",
+      "valid": true
+    },
+    {
+      "path": "valid/bash-noexec-legacy-allow.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/invocation-mode-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/invocation-mode-unknown.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/invocation-mode-non-bash.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/invocation-mode-missing-noexec.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/invocation-mode-value-noexec.json",
+      "valid": false,
+      "schemaValid": true
     }
   ]
 }

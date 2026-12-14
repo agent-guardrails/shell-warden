@@ -83,7 +83,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: agent-guardrails/docs
-          ref: e59a74f88aedcdc44063d8ca376768568ec9d946
+          ref: 9dcd879aae9451cf0ae4e14889977ddf7b2617b4
           path: contract-docs
           persist-credentials: false
       - name: Checkout existing verdict v3 consumer
@@ -104,9 +104,8 @@ jobs:
           node-version: "26"
       - name: Verify canonical fixture mirrors
         run: >-
-          node contract-docs/scripts/generate-shell-warden-v3.mjs --check
+          node contract-docs/scripts/generate-shell-warden-verdict-v3.mjs --check
           --mirror=${{ github.workspace }}/tests/verdict_v3
-          --config-mirror=${{ github.workspace }}/tests/config_v3
       - name: Verify v4 configuration mirrors
         run: >-
           node contract-docs/scripts/generate-shell-warden-v4.mjs --check
@@ -116,9 +115,8 @@ jobs:
           python-version: "3.13"
       - name: Verify active structural grammar snapshot
         run: >-
-          python3 contract-docs/scripts/check-shell-warden-config-v2-drift.py
+          python3 contract-docs/scripts/generate-shell-warden-v4-grammar.py --check
           --grammar-file src/checker/grammar.rs
-          --snapshot contract-docs/schemas/shell-warden.config.v4.grammar.snapshot
       - name: Verify bounded profile generation
         run: node examples/configs/bounded-symbolic-paths.cjs --check
       - name: Test policy builder CLI arguments
@@ -164,11 +162,11 @@ jobs:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
         run: node examples/configs/verdict-battery.cjs --config examples/configs/executable-spellings.jsonc --battery examples/configs/executable-spellings-battery.json
       - name: Test configuration conformance runner
-        run: node --test tests/config_v3/run.test.cjs
+        run: node --test tests/config_v4/run.test.cjs
       - name: Run config v4 release conformance battery
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden
-        run: node tests/config_v3/run.cjs --fixtures contract-docs/schemas/fixtures/shell-warden.config.v4
+        run: node tests/config_v4/run.cjs --fixtures contract-docs/schemas/fixtures/shell-warden.config.v4
       - name: Run contextual-parameter policy battery
         env:
           SHELL_WARDEN_BIN: ${{ github.workspace }}/target/release/shell-warden

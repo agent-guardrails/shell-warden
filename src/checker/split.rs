@@ -220,7 +220,7 @@ fn segment_observations(seg: &parse::Segment) -> (Vec<EnvAssign>, Vec<ArgToken>,
     (assigns, argv, redirects)
 }
 
-fn observations_state(
+pub(super) fn observations_state(
     assigns: &[EnvAssign],
     argv: &[ArgToken],
     redirects: &[RedirectObs],
@@ -399,6 +399,7 @@ fn push_part(
         redirects: if truncated { Vec::new() } else { redirects },
         facts: Vec::new(),
         state,
+        bash_noexec_candidate: false,
         dashdash,
     });
     if !truncated && !matches!(state, EvidenceState::Opaque(_)) {
@@ -454,6 +455,9 @@ fn unwrap_wrapper(part: Part, part_id: usize, depth: usize, graph: &mut CommandE
             .map(str::to_owned)
     });
     if matches!(head.as_deref(), Some("bash" | "sh")) {
+        if head.as_deref() == Some("bash") && part.state == EvidenceState::Complete {
+            graph.parts[part_id].bash_noexec_candidate = is_bash_noexec_argv(&part.argv[1..]);
+        }
         unwrap_bash(part, part_id, depth, graph);
         return;
     }
@@ -543,6 +547,18 @@ fn emit_child(
         graph,
     )
     .0
+}
+
+fn is_bash_noexec_argv(args: &[ArgToken]) -> bool {
+    if args.iter().any(|arg| !arg.resolvable) {
+        return false;
+    }
+    let script = match args {
+        [option, script] if option.text == "-n" && !script.text.starts_with(['-', '+']) => script,
+        [option, delim, script] if option.text == "-n" && delim.text == "--" => script,
+        _ => return false,
+    };
+    !script.text.is_empty() && script.text != "-"
 }
 
 fn unwrap_bash(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvidence) {

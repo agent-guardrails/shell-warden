@@ -1,13 +1,13 @@
-// Rules/config grammar v3 (spec/shell-warden/12-contextual-parameters.md):
+// Configuration v4 grammar (spec/shell-warden/06-engine-config.md):
 // command profiles, typed-evidence match objects, reusable redirect policies.
-// Serde types mirror schemas/shell-warden.config.v3.schema.json;
+// Serde types mirror schemas/shell-warden.config.v4.schema.json;
 // `deny_unknown_fields` everywhere = strict validation at parse time.
 //
-// Historical v2 snapshot markers remain below for source navigation only.
-// Active conformance uses the shared v3 configuration vectors and CLI battery.
+// Structural markers below delimit the active grammar snapshot.
+// Conformance uses the shared configuration v4 vectors and CLI battery.
 //
 // `option` is the umbrella term: arity 0 = flag; arity 1..=4 consumes values.
-// No retired-version compatibility: the checker reads v3 only.
+// The checker reads configuration v4.
 
 use serde::{Deserialize, Serialize};
 
@@ -374,14 +374,14 @@ pub struct FactCoordinate {
     pub occurrence: Option<Occurrence>,
 }
 
-// ── Config v2 wire grammar (stable snapshot region) ─────────────────────────
+// ── Configuration grammar (stable snapshot region) ─────────────────────────
 //
-// Every config-v2 grammar declaration consumed by the docs drift guard sits
+// Every configuration grammar declaration consumed by the docs drift guard sits
 // between the two markers, contiguously and completely; the docs repository
-// (PR 22) snapshots exactly this region and fails closed on drift. No
+// snapshots exactly this region and fails closed on drift. No
 // helper declarations inside the markers.
 
-// shell-warden-config-v2-grammar: begin
+// shell-warden-config-grammar: begin
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -757,7 +757,7 @@ where
     Ok(Some(T::deserialize(deserializer)?))
 }
 
-/// One nested-part selector (`NestedPartTest` in the public config-v2
+/// One nested-part selector (`NestedPartTest` in the public configuration v4
 /// schema): every field is optional, but at least one selector must be
 /// present (schema `minProperties: 1`, enforced at config validation).
 /// Execution metadata — the executable head and the analyzer origin — stays
@@ -810,6 +810,19 @@ pub struct NestedPartTest {
 /// `profileId | "none"`).
 pub const NESTED_PROFILE_NONE: &str = "none";
 
+/// Opt-in interpreter invocation recognition.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum InvocationMode {
+    BashNoexecV1,
+}
+
+/// Allow-only constraint over the entire decoded argv after the executable.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ArgvMatcher {
+    pub exact: Vec<String>,
+}
+
 /// Per-executable profile; included in the structural drift gate alongside
 /// option grammars. Executable spelling semantics are validated separately.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -819,6 +832,12 @@ pub struct Profile {
     /// Exact decoded head spellings: bare names or normalized absolute POSIX
     /// paths. Distinct basenames form a singleton or one complete catalog group.
     pub executables: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub invocation_mode: Option<InvocationMode>,
     /// Canonical option ID → aliases + arity (+inline form permission).
     #[serde(default)]
     pub options: std::collections::BTreeMap<String, OptionSpec>,
@@ -837,7 +856,7 @@ pub struct Profile {
     pub fallback_hints: Vec<Hint>,
 }
 
-// shell-warden-config-v2-grammar: end
+// shell-warden-config-grammar: end
 
 // Canonical one-level wire forms. A derived Serde enum representation would
 // externally tag the struct variants and nest both directions of the wire
@@ -1897,11 +1916,50 @@ pub struct Hint {
 
 // ── Match vocabulary ─────────────────────────────────────────────────────────
 
+impl<'de> Deserialize<'de> for ArgvMatcher {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectOnly;
+
+        impl<'de> serde::de::Visitor<'de> for ObjectOnly {
+            type Value = ArgvMatcher;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an argv object with one required `exact` array")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields {
+                    exact: Vec<String>,
+                }
+
+                let Fields { exact } =
+                    Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(ArgvMatcher { exact })
+            }
+        }
+
+        // A derived struct deserializer also accepts positional arrays.
+        // Only the named object form is part of the config grammar.
+        deserializer.deserialize_map(ObjectOnly)
+    }
+}
+
 /// One closed `match` object (design §Action-sensitive matching and emitted
 /// votes): written once, meaning depends on the action.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Match {
+    #[serde(
+        default,
+        deserialize_with = "present_not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub argv: Option<ArgvMatcher>,
     #[serde(default)]
     pub arguments: Option<ArgumentsMatcher>,
     #[serde(default)]

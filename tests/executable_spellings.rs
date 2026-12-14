@@ -207,6 +207,44 @@ fn exact_decoded_selection_never_inherits_a_basename() {
 }
 
 #[test]
+fn bash_noexec_uses_only_the_exact_spelling_profiles_opt_in() {
+    let mut enabled = profile(&["bash", "/opt/bash"]);
+    enabled["id"] = json!("enabled");
+    enabled["options"] = json!({"syntax-check": {"aliases": ["-n"], "arity": 0}});
+    enabled["rules"][0]["match"]["options"] = json!({"allowed": [
+        {"option": "syntax-check", "required": true, "repeatable": false}
+    ]});
+    enabled["rules"][0]["match"]["argv"] = json!({"exact": ["-n", "ok"]});
+    let mut legacy = enabled.clone();
+    legacy["id"] = json!("legacy");
+    legacy["executables"] = json!(["/compat/bash"]);
+    let mut sh = legacy.clone();
+    sh["id"] = json!("sh");
+    sh["executables"] = json!(["sh"]);
+    enabled["invocationMode"] = json!("bash-noexec-v1");
+    let config = policy(vec![enabled, legacy, sh]);
+
+    for (raw, expected, evidence, profiles) in [
+        ("bash -n ok", "allow", "complete", json!(["enabled"])),
+        ("'/opt/bash' -n ok", "allow", "complete", json!(["enabled"])),
+        ("/compat/bash -n ok", "ask", "opaque", json!(["legacy"])),
+        ("/unlisted/bash -n ok", "ask", "opaque", json!([])),
+        ("sh -n ok", "ask", "opaque", json!(["sh"])),
+    ] {
+        let result = outcome(&config, raw, expected);
+
+        assert_eq!(
+            result["commands"][0]["facts"]["evidence"], evidence,
+            "{raw}: {result}"
+        );
+        assert_eq!(
+            result["commands"][0]["facts"]["selectedProfiles"], profiles,
+            "{raw}: {result}"
+        );
+    }
+}
+
+#[test]
 fn ownership_is_by_full_spelling_and_order_independent() {
     let a = profile(&["tool", "/opt/tool"]);
     let mut b = profile(&["/other/tool"]);
