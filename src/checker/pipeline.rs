@@ -1,6 +1,6 @@
-// Decision pipeline v3 (spec/shell-warden/12-contextual-parameters.md plus
-// design/shell-warden-config-v2.md §Lattice reduction
-// and fallback hints + §Action-sensitive matching and emitted votes):
+// Configuration v4 decision pipeline (spec/shell-warden/08-request-processing.md
+// and 12-contextual-parameters.md): lattice reduction, fallback hints,
+// action-sensitive matching and emitted votes.
 //
 //   raw shell text
 //     → shell parse + recursive executable-part extraction (split.rs)

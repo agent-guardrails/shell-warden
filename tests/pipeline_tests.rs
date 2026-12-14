@@ -1,4 +1,4 @@
-// Pipeline-level tests for config v2 (design/shell-warden-config-v2.md).
+// Pipeline-level tests for configuration v4 (spec/shell-warden/06-engine-config.md).
 // Scenario matrix per the design's evaluation-scenario table, plus the
 // monotonicity and order-independence property invariants (§Policy resolution
 // properties) and wrapper/nesting behavior. Letter fixtures per 02 §2.2.
@@ -1909,7 +1909,7 @@ fn allow_log_oneline_smoke() {
     allow_log_oneline_impl();
 }
 
-// ── Config-v2 canonical wire DTOs (issue #34): fixture probe ────────────────
+// ── Canonical configuration v4 shapes: fixture probe ────────────────────────
 //
 // Standalone temporary config files, loaded through the real config entry
 // point (`load_path`): canonical one-level forms load and their allow
@@ -2031,18 +2031,16 @@ fn binary_rejects_trailing_config_input_with_exit_2() {
     let _ = std::fs::remove_file(&clean);
 }
 
-// ── Required config-v2 root fields (issue 44) ───────────────────────────────
+// ── Required configuration v4 root fields ──────────────────────────────────
 //
 // The authoritative docs contract makes the root fields `defaults`,
 // `redirectPolicies`, and `profiles` required (Config.required) along with
 // the `defaults` members `action` and `redirectPolicy` (Defaults.required);
 // only `limits` defaulting is allowed. Omission must fail at the parse
-// boundary, before any command is evaluated. The fixtures below are the
-// docs fixtures (docs/schemas/fixtures/shell-warden.config.v2/invalid/
-// Config/fail-open-omitted-defaults.json and valid/Config/minimal.json)
-// embedded verbatim.
+// boundary, before any command is evaluated. The fixtures below isolate
+// omission of required fields and a complete minimal configuration.
 
-/// The authoritative invalid fixture: every required root field except
+/// Every required root field except
 /// `defaults` is present, so the only fault is the fail-open omission.
 const DOCS_FAIL_OPEN_OMITTED_DEFAULTS: &str = r#"{
   "version": 4,
@@ -2055,7 +2053,7 @@ const DOCS_FAIL_OPEN_OMITTED_DEFAULTS: &str = r#"{
   "profiles": []
 }"#;
 
-/// The authoritative minimal valid fixture: every required root field and
+/// A minimal valid fixture: every required root field and
 /// `defaults` member present, one echo allow rule.
 const DOCS_MINIMAL_CONFIG: &str = r#"{
   "version": 4,
@@ -2926,10 +2924,9 @@ fn binary_option_probes_exit_with_verdicts() {
 // aggregate as siblings, so xargs probes are the honest end-to-end
 // exercise of the nested-part selectors.
 
-/// The authoritative wrapper control: the docs `Config/minimal.json` valid
-/// fixture loads and its echo allow fires on the real pipeline.
+/// A minimal configuration v4 loads and its echo allow fires on the real pipeline.
 #[test]
-fn config_v2_minimal_fixture_control() {
+fn config_v4_minimal_fixture_control() {
     const MINIMAL: &str = r#"{
   "version": 4,
   "defaults": {

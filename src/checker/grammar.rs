@@ -1,13 +1,13 @@
-// Rules/config grammar v3 (spec/shell-warden/12-contextual-parameters.md):
+// Configuration v4 grammar (spec/shell-warden/06-engine-config.md):
 // command profiles, typed-evidence match objects, reusable redirect policies.
-// Serde types mirror schemas/shell-warden.config.v3.schema.json;
+// Serde types mirror schemas/shell-warden.config.v4.schema.json;
 // `deny_unknown_fields` everywhere = strict validation at parse time.
 //
-// Historical v2 snapshot markers remain below for source navigation only.
-// Active conformance uses the shared v3 configuration vectors and CLI battery.
+// Structural markers below delimit the active grammar snapshot.
+// Conformance uses the shared configuration v4 vectors and CLI battery.
 //
 // `option` is the umbrella term: arity 0 = flag; arity 1..=4 consumes values.
-// No retired-version compatibility: the checker reads v3 only.
+// The checker reads configuration v4.
 
 use serde::{Deserialize, Serialize};
 
@@ -374,14 +374,14 @@ pub struct FactCoordinate {
     pub occurrence: Option<Occurrence>,
 }
 
-// ── Config v2 wire grammar (stable snapshot region) ─────────────────────────
+// ── Configuration grammar (stable snapshot region) ─────────────────────────
 //
-// Every config-v2 grammar declaration consumed by the docs drift guard sits
+// Every configuration grammar declaration consumed by the docs drift guard sits
 // between the two markers, contiguously and completely; the docs repository
-// (PR 22) snapshots exactly this region and fails closed on drift. No
+// snapshots exactly this region and fails closed on drift. No
 // helper declarations inside the markers.
 
-// shell-warden-config-v2-grammar: begin
+// shell-warden-config-grammar: begin
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -757,7 +757,7 @@ where
     Ok(Some(T::deserialize(deserializer)?))
 }
 
-/// One nested-part selector (`NestedPartTest` in the public config-v2
+/// One nested-part selector (`NestedPartTest` in the public configuration v4
 /// schema): every field is optional, but at least one selector must be
 /// present (schema `minProperties: 1`, enforced at config validation).
 /// Execution metadata — the executable head and the analyzer origin — stays
@@ -856,7 +856,7 @@ pub struct Profile {
     pub fallback_hints: Vec<Hint>,
 }
 
-// shell-warden-config-v2-grammar: end
+// shell-warden-config-grammar: end
 
 // Canonical one-level wire forms. A derived Serde enum representation would
 // externally tag the struct variants and nest both directions of the wire

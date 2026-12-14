@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Release-binary acceptance of canonical configuration vectors (version selected by --fixtures).
+// Release-binary acceptance of the canonical configuration v4 vectors.
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const path = require("node:path")

@@ -228,13 +228,13 @@ fn validate_only_checks_complete_v4_sets_without_a_letter_or_verdict() {
         assert_eq!(input.stream_position().unwrap(), 0, "stdin was consumed");
     }
 
-    let mut retired = policy(vec![profile("retired", "retired")]);
-    retired["version"] = json!(3);
-    let retired = f.write("retired.json", &retired);
+    let mut unsupported = policy(vec![profile("unsupported", "unsupported")]);
+    unsupported["version"] = json!(999);
+    let unsupported = f.write("unsupported-version.json", &unsupported);
     for paths in [
-        vec![retired.as_path()],
-        vec![first.as_path(), retired.as_path()],
-        vec![retired.as_path(), first.as_path()],
+        vec![unsupported.as_path()],
+        vec![first.as_path(), unsupported.as_path()],
+        vec![unsupported.as_path(), first.as_path()],
         vec![first.as_path(), first.as_path()],
     ] {
         let mut command = f.cli();
@@ -398,8 +398,8 @@ fn invalid_later_files_never_activate_a_valid_prefix() {
         "{}",
         "[]",
         "invalid",
-        "{\"version\":2,\"version\":2}",
-        "{\"version\":1}",
+        "{\"version\":4,\"version\":4}",
+        "{\"version\":999}",
     ] {
         let b = f.text("invalid", invalid);
         for paths in [[&a, &b], [&b, &a]] {

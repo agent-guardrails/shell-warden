@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 999,
   "defaults": {
     "action": "ask",
     "redirectPolicy": "none"
@@ -37,16 +37,6 @@
           "expansions": {
             "arguments": [
               "HOME"
-            ],
-            "optionValues": [
-              "CONFIG"
-            ],
-            "redirectTargets": [
-              "TMPDIR"
-            ],
-            "assignmentValues": [
-              "CACHE",
-              "_HOME2"
             ]
           },
           "match": {

@@ -1,5 +1,5 @@
-// Typed evidence layer (design/shell-warden-config-v2.md §Parsing, parts, and
-// evidence states + §Closed evidence catalogs and coordinates).
+// Typed evidence layer (spec/shell-warden/07-command-parsing.md: parsing,
+// parts, evidence states, closed evidence catalogs and coordinates).
 //
 // Every executable part carries exactly one evidence state:
 //   complete — supported shell syntax, profile option parsing, analyzer

@@ -1,5 +1,5 @@
-// Action-sensitive matching (design/shell-warden-config-v2.md §Action-sensitive
-// matching and emitted votes + §Lattice reduction):
+// Action-sensitive matching (spec/shell-warden/06-engine-config.md and
+// 08-request-processing.md: coverage, emitted votes and lattice reduction):
 //
 //   ask/deny — `match` asks whether its supplied predicates hold; predicates
 //              may be existential or conjunctive and need not account for

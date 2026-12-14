@@ -1,8 +1,6 @@
 // Config loader + semantic validation (06 §6.1–6.3, contextual parameters in
 // 12-contextual-parameters.md, and v4 selectors in 13-bounded-symbolic-paths.md).
-// Retaining the original
-// design, design/shell-warden-config-v2.md §Draft closed schema outline and
-// validation): strict, fail-closed. Invalid ⇒ error (bin exits 2 with the
+// Validation is strict and fail-closed. Invalid ⇒ error (bin exits 2 with the
 // message on stderr) — never fall back to defaults.
 //
 // Semantic validation covers: version, closed catalogs (analyzers, facts,

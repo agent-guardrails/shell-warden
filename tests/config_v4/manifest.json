@@ -69,7 +69,7 @@
       "valid": true
     },
     {
-      "path": "invalid/retired-v2.json",
+      "path": "invalid/unsupported-version.json",
       "valid": false
     },
     {
@@ -283,10 +283,6 @@
       "path": "invalid/executable-utf8-byte-overflow.json",
       "valid": false,
       "schemaValid": true
-    },
-    {
-      "path": "invalid/retired-v3.json",
-      "valid": false
     },
     {
       "path": "valid/expression-symbolic.json",
