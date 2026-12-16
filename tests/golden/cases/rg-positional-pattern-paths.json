@@ -1,0 +1,27 @@
+{
+  "config": "positional-range-deny.json",
+  "letter": {
+    "version": 1,
+    "invocation": { "id": "rg:positional", "sessionID": "s1" },
+    "action": "shell",
+    "commands": [
+      { "index": 0, "raw": "rg -g '*.rs' pattern /repo relative", "cwd": "/repo" },
+      { "index": 1, "raw": "rg pattern /repo --glob='*.rs' '/目录/first\nsecond'", "cwd": "/repo" },
+      { "index": 2, "raw": "rg pattern", "cwd": "/repo" },
+      { "index": 3, "raw": "rg pattern ''", "cwd": "/repo" }
+    ]
+  },
+  "expect": {
+    "protocol": "shell-warden.verdict.v3",
+    "result": {
+      "verdict": "deny",
+      "message": "Use absolute search paths.",
+      "commands": [
+        { "index": 0, "verdict": "deny", "ruleId": "rg/relative-positional-path" },
+        { "index": 1, "verdict": "ask", "classification": "static" },
+        { "index": 2, "verdict": "ask", "classification": "static" },
+        { "index": 3, "verdict": "deny", "ruleId": "rg/relative-positional-path" }
+      ]
+    }
+  }
+}

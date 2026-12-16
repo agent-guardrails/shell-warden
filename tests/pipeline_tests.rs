@@ -1,19 +1,20 @@
-// Pipeline-level tests for config v2 (design/shell-warden-config-v2.md).
+// Pipeline-level tests for configuration v4 (spec/shell-warden/06-engine-config.md).
 // Scenario matrix per the design's evaluation-scenario table, plus the
 // monotonicity and order-independence property invariants (§Policy resolution
 // properties) and wrapper/nesting behavior. Letter fixtures per 02 §2.2.
 
+use serde_json::{Value, json};
 use shell_warden::checker::config::{load_path, load_str};
 use shell_warden::checker::evidence::{EvidenceState, reason};
 use shell_warden::checker::grammar::Relation;
 use shell_warden::checker::letter::Letter;
 use shell_warden::checker::pipeline::evaluate;
 use shell_warden::checker::split::extract;
-use shell_warden::checker::verdict::{Verdict, VerdictKind};
+use shell_warden::checker::verdict::{Verdict, VerdictEnvelope, VerdictKind};
 
 const SKETCH: &str = include_str!("fixtures/sketch.jsonc");
 
-const SED_XARGS: &str = r#"{  "version": 2,
+const SED_XARGS: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -104,6 +105,110 @@ fn run(config_text: &str, raw: &str) -> Verdict {
     evaluate(&cfg, &letter(raw))
 }
 
+#[test]
+fn recognized_parameter_syntax_does_not_enable_allow_without_rule_local_grants() {
+    for raw in [
+        "git status \"$HOME\"",
+        "git status \"${HOME}/cache\"",
+        "HOME=/tmp git status \"$HOME\"",
+        "git status > \"$HOME/out\"",
+        "git status > \"/tmp/reports/$HOME/out\"",
+        "git status >> \"/var/tmp/git-reports/${HOME}\"",
+    ] {
+        let verdict = run(SKETCH, raw);
+        assert_eq!(verdict.verdict, VerdictKind::Ask, "{raw}");
+        assert_eq!(
+            run_facts(&verdict)["evidence"],
+            serde_json::json!(
+                if raw.contains("/tmp/reports/") || raw.contains("/var/tmp/") {
+                    "opaque"
+                } else {
+                    "parameter"
+                }
+            ),
+            "{raw}"
+        );
+        assert!(run_facts(&verdict)["votes"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn redirect_expansions_remain_observed_at_every_occurrence() {
+    let graph = extract("git status > \"$HOME/first\" > /tmp/reports/second");
+    assert_eq!(graph.parts.len(), 1);
+    let part = &graph.parts[0];
+    assert_eq!(part.redirects.len(), 2);
+    assert_eq!(part.redirects[0].ordinal, 1);
+    assert!(!part.redirects[0].target_resolvable);
+    assert_eq!(part.redirects[1].ordinal, 2);
+    assert!(part.redirects[1].target_resolvable);
+    assert_eq!(part.state, EvidenceState::Parameter);
+    assert_eq!(
+        run(SKETCH, "git status > \"$HOME/first\" > /tmp/reports/second").verdict,
+        VerdictKind::Ask
+    );
+}
+
+#[test]
+fn redirect_substitution_children_keep_their_deny_votes() {
+    for target in [
+        "\"$HOME/$(git push --force origin main)\"",
+        "\"${HOME:-$(git push --force origin main)}\"",
+        "\"/tmp/reports/`git push --force origin main`\"",
+        "\"$HOME/$((1 + $(git push --force origin main)))\"",
+    ] {
+        let raw = format!("git status > {target}");
+        let verdict = run(SKETCH, &raw);
+        assert_eq!(verdict.verdict, VerdictKind::Deny, "{raw}");
+        assert_eq!(
+            verdict.commands[0].rule_id.as_deref(),
+            Some("git/deny-force-push"),
+            "{raw}"
+        );
+        let graph = extract(&raw);
+        assert_eq!(graph.parts.len(), 2, "{raw}");
+        assert_eq!(graph.parts[1].parent, Some(graph.parts[0].id), "{raw}");
+        assert_eq!(
+            graph.parts[1].relation,
+            Relation::CommandSubstitution,
+            "{raw}"
+        );
+        assert_eq!(graph.parts[1].relation_ordinal, 1, "{raw}");
+        assert!(graph.parts.iter().any(|part| {
+            part.argv.first().is_some_and(|token| token.text == "git")
+                && part.argv.get(1).is_some_and(|token| token.text == "push")
+        }));
+    }
+}
+
+#[test]
+fn shell_operand_extras_do_not_manufacture_child_options() {
+    let raw = "bash -c 'git push origin main' --dry-run";
+    assert_eq!(run(SKETCH, raw).verdict, VerdictKind::Ask);
+    let graph = extract(raw);
+    assert!(
+        graph
+            .parts
+            .iter()
+            .filter(|p| p.parent.is_some())
+            .all(|p| { !p.argv.iter().any(|a| a.text == "--dry-run") })
+    );
+    let raw = "bash -c 'git push --force origin main' \"$HOME\"";
+    assert_eq!(run(SKETCH, raw).verdict, VerdictKind::Deny);
+}
+
+#[test]
+fn empty_literal_arguments_are_not_dropped_from_coverage() {
+    assert_eq!(run(SKETCH, "git status").verdict, VerdictKind::Allow);
+    for raw in ["git status \"\"", "git status ''"] {
+        let graph = extract(raw);
+        assert_eq!(graph.parts[0].argv.len(), 3, "{raw}");
+        assert_eq!(graph.parts[0].argv[2].text, "");
+        assert!(graph.parts[0].argv[2].resolvable);
+        assert_eq!(run(SKETCH, raw).verdict, VerdictKind::Ask, "{raw}");
+    }
+}
+
 // ── Design scenario table ───────────────────────────────────────────────────
 
 #[test]
@@ -117,7 +222,7 @@ fn force_push_denied() {
 fn ask_dominates_allow() {
     // design row: `git log --oneline` plus an explicit matching ask ⇒ ask
     const WITH_ASK: &str = r#"{
-  "version": 2,
+  "version": 4,
   "defaults": { "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -127,7 +232,7 @@ fn ask_dominates_allow() {
       "options": { "oneline": { "aliases": ["--oneline"], "arity": 0 } },
       "rules": [
         { "id": "git/ask-log-oneline", "action": "ask", "message": "log asks the human",
-          "match": { "arguments": { "exact": ["log"] }, "options": { "presentAll": ["oneline"] } } },
+          "match": { "arguments": { "prefix": ["log"] }, "options": { "presentAll": ["oneline"] } } },
         { "id": "git/allow-log-oneline", "action": "allow",
           "match": { "classification": "complete", "arguments": { "exact": ["log"] },
             "options": { "allowed": [{ "option": "oneline", "required": true, "repeatable": false }] },
@@ -138,7 +243,7 @@ fn ask_dominates_allow() {
   ]
 }"#;
     const WITHOUT_ASK: &str = r#"{
-  "version": 2,
+  "version": 4,
   "defaults": { "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -220,11 +325,11 @@ fn unknown_option_blocks_allow() {
 }
 
 #[test]
-fn opaque_double_quoted_expansion_asks() {
+fn ungranted_double_quoted_parameter_asks() {
     let v = run(SKETCH, "git log \"$BRANCH\"");
     assert_eq!(v.verdict, VerdictKind::Ask);
     let facts = run_facts(&v);
-    assert_eq!(facts["evidence"], "opaque");
+    assert_eq!(facts["evidence"], "parameter");
 }
 
 #[test]
@@ -293,7 +398,7 @@ fn environment_assignment_prevents_allow() {
 /// denies, non-matching values fall through to the default.
 #[test]
 fn environment_any_value_selector_denies_matching_assignment() {
-    const CFG: &str = r#"{  "version": 2,
+    const CFG: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -336,7 +441,7 @@ fn environment_any_value_selector_denies_matching_assignment() {
 /// coverage).
 #[test]
 fn allow_environment_coverage_by_selector_and_occurrence() {
-    const CFG: &str = r#"{  "version": 2,
+    const CFG: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -393,7 +498,7 @@ fn allow_environment_coverage_by_selector_and_occurrence() {
 /// schema-mandated dimensions.
 #[test]
 fn allow_environment_missing_occurrence_fails_config_load() {
-    const CFG: &str = r#"{  "version": 2,
+    const CFG: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -469,7 +574,7 @@ fn sed_program_form_fact_emitted() {
 fn sed_fact_path_config(paths: &str, coordinate_version: &str) -> String {
     format!(
         r#"{{
-  "version": 2,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [{{
@@ -569,7 +674,7 @@ fn xargs_stdin_arg_command_asks() {
 // compatibility table; `-i` keeps emitting in-place facts; unknown options,
 // uncovered safety-relevant facts, and wrong typed selectors fail closed.
 
-const SED_FULL: &str = r#"{  "version": 2,
+const SED_FULL: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -682,7 +787,7 @@ fn sed_unknown_option_fails_closed() {
 fn sed_read_only_without_option_coverage_asks() {
     // same -n command, but the profile has no noPrint declaration/allow:
     // the unknown option makes evidence fail closed.
-    const SED_NO_N: &str = r#"{  "version": 2,
+    const SED_NO_N: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -722,7 +827,7 @@ fn sed_read_only_without_option_coverage_asks() {
 fn sed_missing_safety_fact_coverage_does_not_allow() {
     // an allow that covers only programForm leaves the safety-relevant
     // executionPrimitive fact uncovered ⇒ the allow emits no vote.
-    const SED_UNCOVERED: &str = r#"{  "version": 2,
+    const SED_UNCOVERED: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -773,7 +878,7 @@ fn sed_missing_safety_fact_coverage_does_not_allow() {
 fn sed_wrong_typed_fact_selector_does_not_allow() {
     // a typed selector that compiles but does not select the emitted value
     // (regex "inPlace" vs observed "readOnly") never qualifies the allow.
-    const SED_WRONG: &str = r#"{  "version": 2,
+    const SED_WRONG: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -815,7 +920,7 @@ fn sed_wrong_typed_fact_selector_does_not_allow() {
 fn sed_allow_without_typed_value_still_requires_full_coverage() {
     // omitting the value selector selects every observed occurrence of the
     // fact — coverage must include the safety-relevant fact itself.
-    const SED_ALL_VALUES: &str = r#"{  "version": 2,
+    const SED_ALL_VALUES: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -1003,7 +1108,7 @@ fn command_substitution_depth_33_is_invalid_raw_ask() {
 #[test]
 fn invalid_classification_rule_denies_command_substitution_depth_33() {
     const INVALID_DEPTH_DENY: &str = r#"{
-  "version": 2,
+  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -1054,7 +1159,7 @@ fn invalid_classification_rule_denies_command_substitution_depth_33() {
 }
 
 #[test]
-fn depth_limit_sudo_32_preserves_allow() {
+fn depth_limit_sudo_32_requires_parent_profiles() {
     // Given
     let raw = repeated_sudo_wrappers(32, "git status");
 
@@ -1062,7 +1167,8 @@ fn depth_limit_sudo_32_preserves_allow() {
     let verdict = run(SKETCH, &raw);
 
     // Then
-    assert_eq!(verdict.verdict, VerdictKind::Allow);
+    assert_eq!(verdict.verdict, VerdictKind::Ask);
+    assert_eq!(run_facts(&verdict)["evidence"], "complete");
 }
 
 #[test]
@@ -1078,7 +1184,7 @@ fn depth_limit_sudo_33_is_invalid_raw_ask() {
 }
 
 #[test]
-fn depth_limit_timeout_32_preserves_allow() {
+fn depth_limit_timeout_32_requires_parent_profiles() {
     // Given
     let raw = repeated_timeout_wrappers(32, "git status");
 
@@ -1086,7 +1192,8 @@ fn depth_limit_timeout_32_preserves_allow() {
     let verdict = run(SKETCH, &raw);
 
     // Then
-    assert_eq!(verdict.verdict, VerdictKind::Allow);
+    assert_eq!(verdict.verdict, VerdictKind::Ask);
+    assert_eq!(run_facts(&verdict)["evidence"], "complete");
 }
 
 #[test]
@@ -1176,6 +1283,498 @@ fn bash_c_children_reduce() {
     assert_eq!(v.verdict, VerdictKind::Deny);
 }
 
+fn invocation_policy(profiles: Vec<Value>) -> Value {
+    json!({
+        "version": 4,
+        "defaults": {"action": "ask", "redirectPolicy": "no-redirects"},
+        "redirectPolicies": {
+            "no-redirects": {"redirects": {"none": true}, "paths": {"none": true}}
+        },
+        "profiles": profiles
+    })
+}
+
+fn invocation_allow(id: &str, positionals: &[&str], options: Value) -> Value {
+    json!({
+        "id": id, "action": "allow",
+        "match": {
+            "arguments": {"exact": positionals}, "options": options,
+            "environment": {"none": true}, "paths": {"none": true},
+            "facts": {"none": true}, "nestedParts": {"none": true}
+        }
+    })
+}
+
+fn bash_noexec_profile(scripts: &[(&str, &[&str])]) -> Value {
+    let rules: Vec<_> = scripts
+        .iter()
+        .map(|(script, argv)| {
+            let mut allow = invocation_allow(
+                &format!("syntax-check:{}", script.replace(' ', "-")),
+                &[script],
+                json!({"allowed": [
+                    {"option": "noexec", "required": true, "repeatable": false}
+                ]}),
+            );
+            allow["match"]["argv"] = json!({"exact": argv});
+            allow
+        })
+        .collect();
+    json!({
+        "id": "bash", "executables": ["bash"], "invocationMode": "bash-noexec-v1",
+        "options": {
+            "noexec": {"aliases": ["-n", "--noexec"], "arity": 0},
+            "interactive": {"aliases": ["-i"], "arity": 0},
+            "command": {"aliases": ["-c"], "arity": 1}
+        },
+        "rules": rules
+    })
+}
+
+#[track_caller]
+fn invocation_result(config: &Value, raw: &str) -> Value {
+    let envelope = VerdictEnvelope::new(run(&config.to_string(), raw));
+    envelope
+        .validate_against("m:c", 1)
+        .unwrap_or_else(|error| panic!("{raw}: {error}; {envelope:?}"));
+    serde_json::to_value(envelope).unwrap()["result"]["commands"][0].clone()
+}
+
+#[test]
+fn argv_exact_distinguishes_invocations_with_the_same_ordinary_coverage() {
+    let mut allow = invocation_allow(
+        "lookup",
+        &["go"],
+        json!({"allowed": [{"option": "lookup", "required": true, "repeatable": true}]}),
+    );
+    allow["match"]["argv"] = json!({"exact": ["-v", "go"]});
+    let mut config = invocation_policy(vec![json!({
+        "id": "command", "executables": ["command"],
+        "options": {"lookup": {"aliases": ["-v", "--lookup"], "arity": 0}},
+        "rules": [allow]
+    })]);
+
+    for (raw, expected) in [
+        ("command -v go", "allow"),
+        (r"command '-v' g\o", "allow"),
+        ("command go -v", "ask"),
+        ("command -v -- go", "ask"),
+        ("command --lookup go", "ask"),
+        ("command -v -v go", "ask"),
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], expected, "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        if expected == "ask" {
+            assert_eq!(
+                result["facts"]["rejected"],
+                json!([{"ruleId": "lookup", "reasons": ["allow-coverage-missing"]}]),
+                "{raw}: {result}"
+            );
+        }
+    }
+
+    // Narrowing this rule does not veto an independent, broader allow.
+    let mut legacy = config["profiles"][0]["rules"][0].clone();
+    legacy["id"] = json!("legacy");
+    legacy["match"].as_object_mut().unwrap().remove("argv");
+    config["profiles"][0]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(legacy);
+    let result = invocation_result(&config, "command go -v");
+    assert_eq!(result["ruleId"], "legacy", "{result}");
+    assert_eq!(result["verdict"], "allow", "{result}");
+}
+
+#[test]
+fn argv_exact_preserves_literal_empty_and_repeated_words() {
+    let mut bare = invocation_allow("bare", &[], json!({"none": true}));
+    bare["match"]["argv"] = json!({"exact": []});
+    let mut literal = invocation_allow(
+        "literal",
+        &["", "$ITEM", "*"],
+        json!({
+            "allowed": [{"option": "flag", "required": true, "repeatable": true}]
+        }),
+    );
+    literal["match"]["argv"] = json!({"exact": ["-f", "--flag", "--", "", "$ITEM", "*"]});
+    let config = invocation_policy(vec![json!({
+        "id": "tool", "executables": ["tool"],
+        "options": {"flag": {"aliases": ["-f", "--flag"], "arity": 0}},
+        "rules": [bare, literal]
+    })]);
+
+    for (raw, expected) in [
+        ("tool", "allow"),
+        ("tool --", "ask"),
+        (r#"tool -f --flag -- "" '$ITEM' '*'"#, "allow"),
+        (r#"tool --flag -f -- "" '$ITEM' '*'"#, "ask"),
+        (r#"tool -f -- --flag "" '$ITEM' '*'"#, "ask"),
+    ] {
+        let result = invocation_result(&config, raw);
+        assert_eq!(result["verdict"], expected, "{raw}: {result}");
+    }
+}
+
+#[test]
+fn argv_exact_cannot_cover_a_parameter_word_even_with_an_independent_name_grant() {
+    let mut allow = invocation_allow("literal", &[], json!({"none": true}));
+    allow["match"]["arguments"] = json!({"prefix": [], "remainder": {"each": {"any": true}}});
+    allow["expansions"] = json!({"arguments": ["ITEM"]});
+    let raw = r#"tool -- "$ITEM""#;
+    let make_config = |allow| {
+        invocation_policy(vec![
+            json!({"id": "tool", "executables": ["tool"], "rules": [allow]}),
+        ])
+    };
+    let legacy = invocation_result(&make_config(allow.clone()), raw);
+    assert_eq!(legacy["verdict"], "allow", "{legacy}");
+
+    allow["match"]["argv"] = json!({"exact": ["--", "$ITEM"]});
+    let config = make_config(allow);
+    let unresolved = invocation_result(&config, raw);
+    let literal = invocation_result(&config, "tool -- '$ITEM'");
+
+    assert_eq!(unresolved["verdict"], "ask", "{unresolved}");
+    assert_eq!(unresolved["facts"]["evidence"], "parameter");
+    assert_eq!(
+        unresolved["facts"]["rejected"],
+        json!([{"ruleId": "literal", "reasons": ["allow-coverage-missing"]}])
+    );
+    assert_eq!(literal["verdict"], "allow", "{literal}");
+}
+
+#[test]
+fn bash_noexec_recognizes_only_the_literal_script_file_forms() {
+    let config = invocation_policy(vec![bash_noexec_profile(&[
+        ("check.sh", &["-n", "check.sh"]),
+        ("/opt/scripts/check.sh", &["-n", "/opt/scripts/check.sh"]),
+        ("space name.sh", &["-n", "--", "space name.sh"]),
+        ("-c", &["-n", "--", "-c"]),
+        ("+n", &["-n", "--", "+n"]),
+    ])]);
+
+    for raw in [
+        "bash -n check.sh",
+        "bash -n /opt/scripts/check.sh",
+        "bash '-n' 'check.sh'",
+        r"bash -n -- space\ name.sh",
+        "bash -n -- 'space name.sh'",
+        "bash -n -- -c",
+        "bash -n -- +n",
+    ] {
+        let graph = extract(raw);
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(graph.parts.len(), 1, "{raw}: {graph:?}");
+        assert_eq!(
+            graph.parts[0].state,
+            EvidenceState::Opaque(reason::OPAQUE_EXPANSION),
+            "{raw}: extraction cannot enable the mode"
+        );
+        assert_eq!(result["verdict"], "allow", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(result["classification"], "static", "{raw}: {result}");
+        assert_eq!(result["match"], "argv", "{raw}: {result}");
+    }
+}
+
+#[test]
+fn bash_noexec_does_not_upgrade_other_invocation_shapes() {
+    let mut bash = bash_noexec_profile(&[("check.sh", &["-n", "check.sh"])]);
+    bash["rules"].as_array_mut().unwrap().push(json!({
+        "id": "opaque-bash", "action": "ask", "match": {"classification": "opaque"}
+    }));
+    let config = invocation_policy(vec![bash]);
+
+    for raw in [
+        "bash check.sh -n",
+        "bash -n check.sh --",
+        "bash -- -n check.sh",
+        "bash -n +n check.sh",
+        "bash -n +n",
+        "bash -n -- -",
+        "bash -n -",
+        "bash -n",
+        "bash -n ''",
+        "bash -n -- ''",
+        "bash -n -i",
+        "bash -ni check.sh",
+        "bash -n -n check.sh",
+        "bash --noexec check.sh",
+        "bash -n check.sh extra",
+        r#"bash -n "$SCRIPT""#,
+        "bash -n check*.sh",
+        "bash -n \"$(probe)\"",
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "opaque", "{raw}: {result}");
+        assert_eq!(result["ruleId"], "opaque-bash", "{raw}: {result}");
+    }
+}
+
+#[test]
+fn bash_noexec_activation_requires_an_exact_allow_but_preserves_restrictive_votes() {
+    let mut bash = bash_noexec_profile(&[("check.sh", &["-n", "check.sh"])]);
+    let exact = bash["rules"][0].clone();
+    bash["rules"][0]["match"]
+        .as_object_mut()
+        .unwrap()
+        .remove("argv");
+    bash["rules"][0]["id"] = json!("legacy");
+    let raw = "bash -n check.sh";
+
+    let complete_ask = invocation_result(&invocation_policy(vec![bash.clone()]), raw);
+    assert_eq!(complete_ask["verdict"], "ask", "{complete_ask}");
+    assert_eq!(complete_ask["facts"]["evidence"], "complete");
+    assert!(complete_ask.get("ruleId").is_none());
+    assert_eq!(
+        complete_ask["facts"]["rejected"],
+        json!([{"ruleId": "legacy", "reasons": ["allow-coverage-missing"]}])
+    );
+
+    bash["rules"] = json!([exact, {
+        "id": "opaque", "action": "deny", "match": {"classification": "opaque"}
+    }]);
+    assert_eq!(
+        invocation_result(&invocation_policy(vec![bash.clone()]), raw)["verdict"],
+        "allow"
+    );
+    let mut legacy = bash.clone();
+    legacy.as_object_mut().unwrap().remove("invocationMode");
+    let opaque = invocation_result(&invocation_policy(vec![legacy]), raw);
+    assert_eq!(opaque["verdict"], "deny", "{opaque}");
+    assert_eq!(opaque["ruleId"], "opaque");
+    assert_eq!(opaque["facts"]["evidence"], "opaque");
+
+    for action in ["ask", "deny"] {
+        let mut restricted = bash.clone();
+        restricted["rules"].as_array_mut().unwrap().push(json!({
+            "id": "complete-restriction", "action": action,
+            "match": {"classification": "complete", "options": {"presentAll": ["noexec"]}}
+        }));
+        let result = invocation_result(&invocation_policy(vec![restricted]), raw);
+
+        assert_eq!(result["verdict"], action, "{result}");
+        assert_eq!(result["ruleId"], "complete-restriction");
+        assert_eq!(result["facts"]["evidence"], "complete");
+        assert_eq!(
+            result["facts"]["qualified"],
+            json!(["syntax-check:check.sh"]),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn bash_noexec_exact_argv_does_not_replace_ordinary_coverage() {
+    let bash = bash_noexec_profile(&[("check.sh", &["-n", "check.sh"])]);
+    let cases = [
+        ("MODE=test bash -n check.sh", None, "allow-coverage-missing"),
+        (
+            "bash -n check.sh > /repo/out",
+            None,
+            "redirect-policy-uncovered",
+        ),
+        (
+            "bash -n check.sh",
+            Some(("arguments", json!({"exact": []}))),
+            "allow-coverage-missing",
+        ),
+        (
+            "bash -n check.sh",
+            Some(("options", json!({"none": true}))),
+            "option-not-allowed",
+        ),
+    ];
+
+    for (raw, replace, reason) in cases {
+        let mut profile = bash.clone();
+        if let Some((key, value)) = replace {
+            profile["rules"][0]["match"][key] = value;
+        }
+        let result = invocation_result(&invocation_policy(vec![profile]), raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["rejected"],
+            json!([{"ruleId": "syntax-check:check.sh", "reasons": [reason]}]),
+            "{raw}: {result}"
+        );
+    }
+}
+
+#[test]
+fn bash_noexec_allows_a_completely_covered_literal_assignment() {
+    let mut bash = bash_noexec_profile(&[("check.sh", &["-n", "check.sh"])]);
+    bash["rules"][0]["match"]["environment"] = json!({"all": [
+        {"name": "MODE", "value": {"oneOf": ["test"]}, "prefix": true, "occurrence": "all"}
+    ]});
+    let config = invocation_policy(vec![bash]);
+
+    let result = invocation_result(&config, "MODE=test bash -n check.sh");
+
+    assert_eq!(result["verdict"], "allow", "{result}");
+    assert_eq!(result["facts"]["evidence"], "complete", "{result}");
+    assert_eq!(result["ruleId"], "syntax-check:check.sh", "{result}");
+}
+
+#[test]
+fn bash_noexec_requires_complete_current_observations_and_preserves_invalidity() {
+    let config = invocation_policy(vec![bash_noexec_profile(&[(
+        "check.sh",
+        &["-n", "check.sh"],
+    )])]);
+
+    for (raw, evidence, reason) in [
+        (
+            r#"INPUT="$VAR" bash -n check.sh"#,
+            "opaque",
+            "opaque-expansion",
+        ),
+        (
+            r#"INPUT="$(probe)" bash -n check.sh"#,
+            "opaque",
+            "opaque-expansion",
+        ),
+        (
+            r#"bash -n check.sh > "$DEST""#,
+            "opaque",
+            "opaque-expansion",
+        ),
+        (
+            r#"bash -n check.sh > "$(probe)""#,
+            "opaque",
+            "opaque-expansion",
+        ),
+        ("bash -n check.sh <<< data", "invalid", "unsupported-syntax"),
+        ("bash -n --unknown", "invalid", "unknown-option"),
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], evidence, "{raw}: {result}");
+        assert!(
+            result["facts"]["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(reason)),
+            "{raw}: {result}"
+        );
+        assert_eq!(result["facts"]["votes"], json!([]), "{raw}: {result}");
+    }
+}
+
+#[test]
+fn bash_c_parent_observes_effective_child_classification_and_inherited_obligations() {
+    let script = "bash -n check.sh";
+    let child = bash_noexec_profile(&[("check.sh", &["-n", "check.sh"])]);
+    let mut parent_allow = invocation_allow(
+        "script-wrapper",
+        &[],
+        json!({"allowed": [
+            {"option": "command", "required": true, "repeatable": false,
+             "values": {"each": {"oneOf": [script]}}}
+        ]}),
+    );
+    parent_allow["match"]["nestedParts"] = json!({"all": [
+        {"relation": "wrapper", "profile": "bash", "occurrence": "all",
+         "classification": "complete", "verdict": "allow"}
+    ]});
+    let opaque_child = json!({
+        "id": "opaque-child", "action": "deny",
+        "match": {"nestedParts": {"any": [
+            {"relation": "wrapper", "profile": "bash", "classification": "opaque"}
+        ]}}
+    });
+    let mut parent = bash_noexec_profile(&[]);
+    parent["id"] = json!("wrapper-bash");
+    parent["executables"] = json!(["/opt/bash"]);
+    parent["rules"] = json!([parent_allow, opaque_child]);
+    let config = invocation_policy(vec![parent, child]);
+
+    let raw = "/opt/bash -c 'bash -n check.sh'";
+    let result = invocation_result(&config, raw);
+    assert_eq!(result["verdict"], "allow", "{result}");
+    assert_eq!(result["facts"]["evidence"], "complete", "{result}");
+    assert_eq!(
+        result["facts"]["qualified"],
+        json!(["script-wrapper", "syntax-check:check.sh"]),
+        "{result}"
+    );
+
+    for (raw, evidence, reason) in [
+        (
+            "INPUT=literal /opt/bash -c 'bash -n check.sh'",
+            "opaque",
+            "allow-coverage-missing",
+        ),
+        (
+            "/opt/bash -c 'bash -n check.sh' > /repo/out",
+            "complete",
+            "redirect-policy-uncovered",
+        ),
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], evidence, "{raw}: {result}");
+        assert!(
+            result["facts"]["rejected"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"ruleId": "syntax-check:check.sh", "reasons": [reason]})),
+            "{raw}: {result}"
+        );
+    }
+
+    for raw in [
+        r#"INPUT="$VAR" /opt/bash -c 'bash -n check.sh'"#,
+        r#"/opt/bash -c 'bash -n check.sh' > "$DEST""#,
+        r#"/opt/bash -c 'bash -n check.sh' > "$(probe)""#,
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "deny", "{raw}: {result}");
+        assert_eq!(result["ruleId"], "opaque-child", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "opaque", "{raw}: {result}");
+    }
+}
+
+#[test]
+fn bash_noexec_cannot_reclassify_a_wrapper_child_at_depth_overflow() {
+    let config = invocation_policy(vec![bash_noexec_profile(&[(
+        "check.sh",
+        &["-n", "check.sh"],
+    )])]);
+    let command = "bash -n check.sh";
+
+    let at_limit = invocation_result(&config, &repeated_sudo_wrappers(32, command));
+    let overflow = invocation_result(&config, &repeated_sudo_wrappers(33, command));
+
+    assert_eq!(at_limit["verdict"], "ask", "{at_limit}");
+    assert_eq!(at_limit["facts"]["evidence"], "complete", "{at_limit}");
+    assert_eq!(
+        at_limit["facts"]["votes"],
+        json!(["allow:syntax-check:check.sh"]),
+        "{at_limit}"
+    );
+    assert_eq!(overflow["verdict"], "ask", "{overflow}");
+    assert_eq!(overflow["facts"]["evidence"], "invalid", "{overflow}");
+    assert_eq!(overflow["facts"]["votes"], json!([]), "{overflow}");
+    assert!(
+        overflow["facts"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("evidence-limit"))
+    );
+}
+
 #[test]
 fn command_substitution_children_reduce() {
     let v = run(SKETCH, "echo $(git push --force)");
@@ -1183,15 +1782,15 @@ fn command_substitution_children_reduce() {
 }
 
 #[test]
-fn sudo_unwraps_to_child_profile() {
+fn sudo_child_allow_does_not_authorize_parent() {
     let v = run(SKETCH, "sudo git status");
-    assert_eq!(v.verdict, VerdictKind::Allow);
+    assert_eq!(v.verdict, VerdictKind::Ask);
 }
 
 // ── Monotonicity + order-independence properties ────────────────────────────
 
 const MONO_BASE: &str = r#"{
-  "version": 2,
+  "version": 4,
   "defaults": { "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -1241,7 +1840,7 @@ fn added_allow_cannot_lower_ask() {
 fn reorder_rules_options_policies_keeps_verdicts() {
     // permute the sketch by hand: reverse rule order, put node first
     let permuted = r#"{
-  "version": 2,
+  "version": 4,
   "defaults": { "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "safe-local-io" },
   "profiles": [
     {
@@ -1329,7 +1928,7 @@ fn allow_log_oneline_smoke() {
     allow_log_oneline_impl();
 }
 
-// ── Config-v2 canonical wire DTOs (issue #34): fixture probe ────────────────
+// ── Canonical configuration v4 shapes: fixture probe ────────────────────────
 //
 // Standalone temporary config files, loaded through the real config entry
 // point (`load_path`): canonical one-level forms load and their allow
@@ -1339,7 +1938,7 @@ fn allow_log_oneline_smoke() {
 fn probe_config(remainder_value: &str) -> String {
     format!(
         r#"{{
-  "version": 2,
+  "version": 4,
   "defaults": {{ "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [
@@ -1417,7 +2016,7 @@ fn run_checker(config_path: &std::path::Path, letter: &str) -> (i32, String, Str
 #[test]
 fn binary_rejects_trailing_config_input_with_exit_2() {
     const VALID_LETTER: &str = r#"{"version":1,"invocation":{"id":"p","sessionID":"p"},"action":"shell","commands":[{"index":0,"cwd":"/repo","raw":"git push"}]}"#;
-    const VALID_CONFIG: &str = r#"{ "version": 2, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#;
+    const VALID_CONFIG: &str = r#"{ "version": 4, "defaults": { "action": "ask", "redirectPolicy": "no-redirects" }, "redirectPolicies": {}, "profiles": [] }"#;
     for (name, suffix) in [
         ("trailing second object", r#" {"x":1}"#),
         ("trailing scalar", " 42"),
@@ -1451,21 +2050,19 @@ fn binary_rejects_trailing_config_input_with_exit_2() {
     let _ = std::fs::remove_file(&clean);
 }
 
-// ── Required config-v2 root fields (issue 44) ───────────────────────────────
+// ── Required configuration v4 root fields ──────────────────────────────────
 //
 // The authoritative docs contract makes the root fields `defaults`,
 // `redirectPolicies`, and `profiles` required (Config.required) along with
 // the `defaults` members `action` and `redirectPolicy` (Defaults.required);
 // only `limits` defaulting is allowed. Omission must fail at the parse
-// boundary, before any command is evaluated. The fixtures below are the
-// docs fixtures (docs/schemas/fixtures/shell-warden.config.v2/invalid/
-// Config/fail-open-omitted-defaults.json and valid/Config/minimal.json)
-// embedded verbatim.
+// boundary, before any command is evaluated. The fixtures below isolate
+// omission of required fields and a complete minimal configuration.
 
-/// The authoritative invalid fixture: every required root field except
+/// Every required root field except
 /// `defaults` is present, so the only fault is the fail-open omission.
 const DOCS_FAIL_OPEN_OMITTED_DEFAULTS: &str = r#"{
-  "version": 2,
+  "version": 4,
   "redirectPolicies": {
     "no-redirects": {
       "redirects": { "none": true },
@@ -1475,10 +2072,10 @@ const DOCS_FAIL_OPEN_OMITTED_DEFAULTS: &str = r#"{
   "profiles": []
 }"#;
 
-/// The authoritative minimal valid fixture: every required root field and
+/// A minimal valid fixture: every required root field and
 /// `defaults` member present, one echo allow rule.
 const DOCS_MINIMAL_CONFIG: &str = r#"{
-  "version": 2,
+  "version": 4,
   "defaults": {
     "action": "ask",
     "redirectPolicy": "no-redirects"
@@ -1674,7 +2271,7 @@ fn option_probe_config(
         .unwrap_or_default();
     format!(
         r#"{{
-  "version": 2,
+  "version": 4,
   "defaults": {{ "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [
@@ -1915,7 +2512,7 @@ fn fixed_arity_probes() {
 fn short_option_cluster_never_swallows_the_argument() {
     let config = r#"
 {
-  "version": 2,
+  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -1969,7 +2566,7 @@ fn remainder_path_source_selects_from_the_index() {
         format!(
             r#"
 {{
-  "version": 2,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [
@@ -2028,7 +2625,7 @@ fn ask_deny_path_predicates_apply_lexical_policy() {
         format!(
             r#"
 {{
-  "version": 2,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [
@@ -2153,7 +2750,7 @@ fn trailing_slash_exact_root_matches_normalized() {
         format!(
             r#"
 {{
-  "version": 2,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [
@@ -2203,7 +2800,7 @@ fn environment_coordinate_produces_selected_occurrences() {
         format!(
             r#"
 {{
-  "version": 2,
+  "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [
@@ -2266,7 +2863,7 @@ fn environment_coordinate_produces_selected_occurrences() {
 fn options_values_predicate_uses_closed_token_selector() {
     let config = r#"
 {
-  "version": 2,
+  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -2281,7 +2878,7 @@ fn options_values_predicate_uses_closed_token_selector() {
           "id": "cargo/deny-empty", "action": "deny",
           "message": "empty commit message is forbidden",
           "match": {
-            "arguments": { "exact": ["commit"] },
+            "arguments": { "prefix": ["commit"] },
             "options": { "values": { "message": { "regex": "" } } }
           }
         }
@@ -2346,12 +2943,11 @@ fn binary_option_probes_exit_with_verdicts() {
 // aggregate as siblings, so xargs probes are the honest end-to-end
 // exercise of the nested-part selectors.
 
-/// The authoritative wrapper control: the docs `Config/minimal.json` valid
-/// fixture loads and its echo allow fires on the real pipeline.
+/// A minimal configuration v4 loads and its echo allow fires on the real pipeline.
 #[test]
-fn config_v2_minimal_fixture_control() {
+fn config_v4_minimal_fixture_control() {
     const MINIMAL: &str = r#"{
-  "version": 2,
+  "version": 4,
   "defaults": {
     "action": "ask",
     "redirectPolicy": "no-redirects"
@@ -2400,7 +2996,7 @@ fn config_v2_minimal_fixture_control() {
 fn nested_probe_config(probe_name: &str, probe_entry: &str) -> String {
     format!(
         r#"{{
-  "version": 2,
+  "version": 4,
   "defaults": {{ "action": "ask", "message": "No approved command profile matched.", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
   "profiles": [
@@ -2563,18 +3159,18 @@ fn nested_serde_fixture_rejected_before_evaluation() {
 // ── Verdict v2 wire contract (02-letter-verdict §2.7/§2.8, ADR-0023) ────────
 
 #[test]
-fn v2_classification_and_match_follow_the_evidence_state() {
+fn v3_classification_and_match_follow_the_evidence_state() {
     // complete → static + argv (02 §2.7 mapping table)
     let v = run(SKETCH, "git status");
     let j = serde_json::to_value(&v).unwrap();
     assert_eq!(j["commands"][0]["classification"], "static");
     assert_eq!(j["commands"][0]["match"], "argv");
 
-    // opaque → opaque + raw
+    // supported parameter → parameter + expression (not static argv)
     let v = run(SKETCH, "git log \"$BRANCH\"");
     let j = serde_json::to_value(&v).unwrap();
-    assert_eq!(j["commands"][0]["classification"], "opaque");
-    assert_eq!(j["commands"][0]["match"], "raw");
+    assert_eq!(j["commands"][0]["classification"], "parameter");
+    assert_eq!(j["commands"][0]["match"], "expression");
 
     // invalid → invalid + raw; the ask floor keeps it ask, and the bare
     // default ask (no ordinary vote) MUST omit ruleId (08 §8.6.4)
@@ -2661,7 +3257,7 @@ fn diagnostics_are_canonical_sorted_and_anchored() {
         .map(|r| r.as_str().unwrap())
         .collect();
     assert!(
-        reasons.contains(&"opaque-expansion"),
+        reasons.contains(&"parameter-expansion"),
         "reasons: {reasons:?}"
     );
     assert!(
@@ -2701,7 +3297,7 @@ fn diagnostics_are_canonical_sorted_and_anchored() {
     }
 }
 
-const UTF8_RULES: &str = r#"{  "version": 2,
+const UTF8_RULES: &str = r#"{  "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
   "profiles": [
@@ -2713,7 +3309,7 @@ const UTF8_RULES: &str = r#"{  "version": 2,
         {
           "id": "policy/ask-invalid",
           "action": "ask",
-          "match": { "arguments": { "exact": ["status"] } }
+          "match": { "arguments": { "prefix": ["status"] } }
         },
         {
           "id": "policy/ask-status",

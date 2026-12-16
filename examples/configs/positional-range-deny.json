@@ -1,0 +1,53 @@
+{
+  "version": 4,
+  "defaults": {
+    "action": "ask",
+    "redirectPolicy": "no-redirects"
+  },
+  "redirectPolicies": {
+    "no-redirects": {
+      "redirects": { "none": true },
+      "paths": { "none": true }
+    }
+  },
+  "profiles": [
+    {
+      "id": "rg",
+      "executables": ["rg"],
+      "options": {
+        "regexp": { "aliases": ["-e", "--regexp"], "arity": 1, "inline": true },
+        "glob": { "aliases": ["-g", "--glob"], "arity": 1, "inline": true }
+      },
+      "rules": [
+        {
+          "id": "rg/relative-positional-path",
+          "action": "deny",
+          "message": "Use absolute search paths.",
+          "match": {
+            "options": { "absentAll": ["regexp"] },
+            "arguments": {
+              "anyNot": {
+                "coordinate": { "index": 1, "remainder": true },
+                "value": { "regex": "/(?:.|\\n)*" }
+              }
+            }
+          }
+        },
+        {
+          "id": "rg/relative-path-with-regexp",
+          "action": "deny",
+          "message": "Use absolute search paths.",
+          "match": {
+            "options": { "presentAny": ["regexp"] },
+            "arguments": {
+              "anyNot": {
+                "coordinate": { "index": 0, "remainder": true },
+                "value": { "regex": "/(?:.|\\n)*" }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

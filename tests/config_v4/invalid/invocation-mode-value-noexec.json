@@ -1,0 +1,38 @@
+{
+  "version": 4,
+  "defaults": {
+    "action": "ask",
+    "redirectPolicy": "none"
+  },
+  "redirectPolicies": {
+    "none": {
+      "redirects": {
+        "none": true
+      },
+      "paths": {
+        "none": true
+      }
+    }
+  },
+  "profiles": [
+    {
+      "id": "bash",
+      "executables": [
+        "bash",
+        "/bin/bash"
+      ],
+      "options": {
+        "noexec": {
+          "aliases": [
+            "-n"
+          ],
+          "arity": 1
+        }
+      },
+      "analyzer": "generic-v1",
+      "pathSources": [],
+      "rules": [],
+      "invocationMode": "bash-noexec-v1"
+    }
+  ]
+}
