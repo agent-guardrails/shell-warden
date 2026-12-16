@@ -1,0 +1,288 @@
+{
+  "fixtures": [
+    {
+      "path": "valid/argument-home.json",
+      "valid": true
+    },
+    {
+      "path": "valid/empty-contexts.json",
+      "valid": true
+    },
+    {
+      "path": "valid/no-grant.json",
+      "valid": true
+    },
+    {
+      "path": "valid/independent-contexts.json",
+      "valid": true
+    },
+    {
+      "path": "valid/option-value-home.json",
+      "valid": true
+    },
+    {
+      "path": "valid/option-value-boundary.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/option-value-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/option-value-wrong-type.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/option-value-duplicate.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/option-value-wildcard.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/option-value-name-over-bound.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/option-value-count-over-bound.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/option-value-ask.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/option-value-deny.json",
+      "valid": false
+    },
+    {
+      "path": "valid/classifier-parameter.json",
+      "valid": true
+    },
+    {
+      "path": "valid/classifier-complete.json",
+      "valid": true
+    },
+    {
+      "path": "valid/selector-count-boundary.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/retired-v2.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/duplicate-name.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/wildcard.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/non-identifier.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/unicode-identifier.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/name-over-bound.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/selector-over-bound.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/configured-runtime-value.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/unknown-context.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/null-grants.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/null-classification.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/ask-grant.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/deny-grant.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/path-any-false.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/mixed-path-selectors.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/null-path-any.json",
+      "valid": false
+    },
+    {
+      "path": "valid/parameter-redirect-write.json",
+      "valid": true
+    },
+    {
+      "path": "valid/parameter-redirect-append.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/parameter-redirect-input.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/parameter-redirect-fd.json",
+      "valid": false
+    },
+    {
+      "path": "valid/executable-same-name-paths.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-paths-only.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-node-alias-paths.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-python-alias-paths.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-literal-unicode-spaces.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-literal-wildcards.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-literal-backslashes.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-absolute-sed.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-absolute-xargs.json",
+      "valid": true
+    },
+    {
+      "path": "valid/executable-bare-export.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/executable-empty-list.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-empty-spelling.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-relative-head.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-relative-directory.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-root-only.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-bare-dot.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-empty-component.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-dot-component.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-parent-component.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-trailing-slash.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-ascii-control.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-terminal-newline.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-duplicate-spelling.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/executable-unrelated-basenames.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/executable-union-alias-groups.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/executable-incompatible-sed.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/executable-incompatible-xargs.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/executable-incompatible-export.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/executable-path-export-generic.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/executable-path-export-specialized.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "valid/executable-utf8-byte-boundary.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/executable-utf8-byte-overflow.json",
+      "valid": false,
+      "schemaValid": true
+    }
+  ]
+}

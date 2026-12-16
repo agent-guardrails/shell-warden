@@ -1,0 +1,503 @@
+{
+  "cases": [
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "parameter",
+      "match": "expression"
+    },
+    {
+      "raw": "example-tool --config=\"$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "parameter",
+      "match": "expression"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-b.yaml\" inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "parameter",
+      "match": "expression"
+    },
+    {
+      "raw": "example-tool --config=\"$HOME/.config/example-tool/config-b.yaml\" inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "parameter",
+      "match": "expression"
+    },
+    {
+      "raw": "example-tool --config \"${HOME}/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "parameter",
+      "match": "expression"
+    },
+    {
+      "raw": "example-tool --config=\"${HOME}/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "parameter",
+      "match": "expression"
+    },
+    {
+      "raw": "example-tool --config \"${HOME}/.config/example-tool/config-b.yaml\" inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "parameter",
+      "match": "expression"
+    },
+    {
+      "raw": "example-tool --config=\"${HOME}/.config/example-tool/config-b.yaml\" inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "parameter",
+      "match": "expression"
+    },
+    {
+      "raw": "example-tool --config /etc/example-tool/config-a.yaml inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "static",
+      "match": "argv"
+    },
+    {
+      "raw": "example-tool --config=/etc/example-tool/config-a.yaml inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "static",
+      "match": "argv"
+    },
+    {
+      "raw": "example-tool --config /etc/example-tool/config-b.yaml inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "static",
+      "match": "argv"
+    },
+    {
+      "raw": "example-tool --config=/etc/example-tool/config-b.yaml inspect",
+      "expect": "allow",
+      "cwd": "/work/project",
+      "classification": "static",
+      "match": "argv"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/other.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/../../../other.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$OTHER/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME_BACKUP/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$home/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config '$HOME/.config/example-tool/config-a.yaml' inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"\\$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" modify",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" inspect extra",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" --config \"$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" --config /etc/secret inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" --verbose inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"${HOME:-/tmp}/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/$OTHER/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME\"/.config/example-tool/config-a.yaml inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config $HOME/.config/example-tool/config-a.yaml inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$(pwd)/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$((1+2))/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config <(pwd) inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool \"$OPTION=$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool \"--config=$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool -- --config=\"$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config -- \"$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config=\"\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "CACHE=x example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" inspect > /tmp/report",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" inspect | other-tool",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" inspect && other-tool",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /private/var/folders/ab/user/T/example/task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/example/task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/配置/task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/a/../task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -- \"$TMPDIR/task.XXXXXX\"",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -- \"${TMPDIR}/task.XXXXXX\"",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR\" task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"${TMPDIR}\" task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p /tmp task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p /tmp/a/../b task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p /private/var/folders/ab/user/T/example task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d \"\"",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp2/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/../etc/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/other.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/task.XXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/task.XXXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/task.XXXXXX/extra",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/task.XXXXXX /etc/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d /tmp/*/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp /tmp/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d \"$TMPDIR/task.XXXXXX\"",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -- \"$PWD/task.XXXXXX\"",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -- \"$TMPDIR/../task.XXXXXX\"",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -- \"$TMPDIR/a/../task.XXXXXX\"",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR/\" task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR/.\" task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR/a/..\" task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR/../../etc\" task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR\" ../task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR\" /tmp/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR\" task.XXXXXX task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p \"$TMPDIR\"",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p /etc task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p /tmp/../etc task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p /tmp -p /tmp task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -d /tmp/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p=/tmp task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d -p",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -u -d /tmp/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -t task -d /tmp/task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "TMPDIR=/etc mktemp -d -p /tmp task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "TMPDIR=/etc mktemp -d -p \"$TMPDIR\" task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "env mktemp -d -p \"$TMPDIR\" task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "sh -c 'mktemp -d /tmp/task.XXXXXX'",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "echo \"$(mktemp -d /tmp/task.XXXXXX)\"",
+      "expect": "ask",
+      "cwd": "/work/project"
+    },
+    {
+      "raw": "mktemp -d task.XXXXXX",
+      "expect": "ask",
+      "cwd": "/tmp/implicit"
+    },
+    {
+      "raw": "mktemp -d -p /tmp task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/etc"
+    },
+    {
+      "raw": "mktemp -d /tmp/a/task.XXXXXX /tmp/b/task.XXXXXX",
+      "expect": "allow",
+      "cwd": "/work/project"
+    }
+  ]
+}

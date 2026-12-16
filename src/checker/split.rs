@@ -6,8 +6,8 @@
 // The closed relation enum (grammar::Relation):
 //   chain — operator-bounded executable segments;
 //   pipeline — segment following `|`;
-//   wrapper — transparent interpreter unwrap (bash/sh -c, bash script,
-//             sudo, nohup, nice, timeout, env);
+//   wrapper — retained interpreter and command children (bash/sh -c, Bash
+//             script operands, sudo, nohup, nice, timeout, env);
 //   commandSubstitution — inner text of `$(…)`, backticks and process
 //             substitution, split recursively;
 //   analyzerCommand — parts emitted by an analyzer (xargs-v1 operand).
@@ -27,16 +27,14 @@ pub fn extract(raw: &str) -> CommandEvidence {
             parts: Vec::new(),
             reasons: vec![reason::EMPTY_COMMAND],
             overflow: false,
-            collapsed: Vec::new(),
         };
     }
     let mut graph = CommandEvidence {
         parts: Vec::new(),
         reasons: Vec::new(),
         overflow: false,
-        collapsed: Vec::new(),
     };
-    extract_raw(raw, 0, Relation::Chain, 0, None, &mut graph);
+    extract_raw(raw, 0, Relation::Chain, None, None, &mut graph);
     graph
 }
 
@@ -44,8 +42,8 @@ fn extract_raw(
     raw: &str,
     depth: usize,
     relation: Relation,
-    ordinal: u32,
     parent: Option<usize>,
+    inherited: Option<&Part>,
     graph: &mut CommandEvidence,
 ) {
     if depth > MAX_SPLIT_DEPTH {
@@ -53,13 +51,15 @@ fn extract_raw(
         // can still identify the executable, but never recurse past the cap.
         let scanned = parse::scan(raw);
         for seg in &scanned.segments {
-            let (assigns, mut argv, redirects, _) = segment_observations(seg);
+            let (mut assigns, mut argv, mut redirects) = segment_observations(seg);
             retain_overflow_marker(seg, &mut argv, &redirects);
+            inherit_observations(inherited, &mut assigns, &mut redirects);
             let part_relation = if scanned.malformed || seg.heredoc {
                 relation
             } else {
-                segment_relation(seg)
+                segment_relation(seg, relation)
             };
+            let ordinal = next_ordinal(graph, part_relation, parent);
             push_part(
                 seg.raw.trim().to_string(),
                 part_relation,
@@ -78,39 +78,16 @@ fn extract_raw(
     let scanned = parse::scan(raw);
     for seg in &scanned.segments {
         if scanned.malformed || seg.heredoc {
-            split_heredoc_like(seg, relation, ordinal, parent, depth, graph);
+            split_heredoc_like(seg, relation, parent, depth, inherited, graph);
             continue;
         }
-        let seg_relation = segment_relation(seg);
-        // recursion for captured inner texts (command substitution), BEFORE
-        // the ordinary part: substitution order matches shell evaluation.
-        for (inner, _span) in seg
-            .items
-            .iter()
-            .filter_map(|it| match it {
-                parse::Item::Tok(t) if !t.subtexts.is_empty() => Some(t.subtexts.clone()),
-                _ => None,
-            })
-            .flatten()
-        {
-            extract_raw(
-                inner.trim(),
-                depth + 1,
-                Relation::CommandSubstitution,
-                next_ordinal(graph, Relation::CommandSubstitution, parent),
-                parent,
-                graph,
-            );
-        }
-
-        let (assigns, argv, redirects, unresolvable) = segment_observations(seg);
-
-        let state = if unresolvable {
-            EvidenceState::Opaque(reason::OPAQUE_EXPANSION)
-        } else {
-            EvidenceState::Complete
-        };
-
+        let seg_relation = segment_relation(seg, relation);
+        let (mut assigns, argv, mut redirects) = segment_observations(seg);
+        inherit_observations(inherited, &mut assigns, &mut redirects);
+        let state = observations_state(&assigns, &argv, &redirects);
+        let ordinal = next_ordinal(graph, seg_relation, parent);
+        // Record the owner first so every executable child has a real parent
+        // and a larger ID. Reverse-ID evaluation still reduces children first.
         let (part_id, _) = push_part(
             seg.raw.trim().to_string(),
             seg_relation,
@@ -123,37 +100,74 @@ fn extract_raw(
             None,
             graph,
         );
+        for (inner, _span) in seg
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                parse::Item::Tok(t) if !t.subtexts.is_empty() => Some(t.subtexts.clone()),
+                _ => None,
+            })
+            .flatten()
+            .chain(
+                seg.redirects
+                    .iter()
+                    .flat_map(|redirect| redirect.target.subtexts.clone()),
+            )
+        {
+            extract_raw(
+                &inner,
+                depth + 1,
+                Relation::CommandSubstitution,
+                Some(part_id),
+                inherited,
+                graph,
+            );
+        }
 
-        // wrapper unwrap turns transparent interpreters into child parts
+        // Extract command operands while retaining the participating parent.
         let part = graph.parts[part_id].clone();
         unwrap_wrapper(part, part_id, depth, graph);
     }
 }
 
-fn segment_relation(seg: &parse::Segment) -> Relation {
+fn segment_relation(seg: &parse::Segment, inherited: Relation) -> Relation {
+    if inherited != Relation::Chain {
+        return inherited;
+    }
     match seg.sep {
         Some(Operator::Pipe) => Relation::Pipeline,
         _ => Relation::Chain,
     }
 }
 
-fn segment_observations(
-    seg: &parse::Segment,
-) -> (Vec<EnvAssign>, Vec<ArgToken>, Vec<RedirectObs>, bool) {
+fn segment_observations(seg: &parse::Segment) -> (Vec<EnvAssign>, Vec<ArgToken>, Vec<RedirectObs>) {
     let mut assigns: Vec<EnvAssign> = Vec::new();
     let mut argv: Vec<ArgToken> = Vec::new();
-    let mut unresolvable = false;
+    let mut declaration_head = false;
     for tok in seg.items.iter().filter_map(|it| match it {
         parse::Item::Tok(t) if t.kind == TokKind::Word => Some(t),
         _ => None,
     }) {
-        if !tok.resolvable {
-            unresolvable = true;
-        }
-        if argv.is_empty() && is_assignment(&tok.text) {
-            let name = tok.text[..tok.text.find('=').unwrap_or(0)].to_string();
+        let destination = tok
+            .source
+            .split_once('=')
+            .map(|(name, _)| name)
+            .filter(|name| super::parameter::is_name(name))
+            .or_else(|| {
+                (declaration_head && argv.len() == 1 && tok.resolvable)
+                    .then(|| tok.text.split_once('=').map(|(name, _)| name))
+                    .flatten()
+                    .filter(|name| super::parameter::is_name(name))
+            });
+        let prefix = argv.is_empty();
+        let declaration = argv.len() == 1 && declaration_head;
+        if (prefix || declaration)
+            && let Some(name) = destination
+        {
             assigns.push(EnvAssign {
-                name,
+                name: name.to_string(),
+                parameter: tok.assignment_parameter().map(|(_, value)| value),
+                prefix,
                 text: tok.text.clone(),
                 resolvable: tok.resolvable,
                 span: tok.span,
@@ -161,14 +175,19 @@ fn segment_observations(
             });
             continue;
         }
+        if argv.is_empty() {
+            declaration_head = tok.source == "export";
+        }
         argv.push(ArgToken {
             text: tok.text.clone(),
+            parameter: tok.parameter(),
+            inline_parameter: tok.inline_parameter(),
             resolvable: tok.resolvable,
             span: tok.span,
         });
     }
 
-    let redirects = seg
+    let redirects: Vec<RedirectObs> = seg
         .redirects
         .iter()
         .enumerate()
@@ -179,18 +198,99 @@ fn segment_observations(
             },
             source_fd: redirect.source_fd,
             target: redirect.target.text.clone(),
+            parameter: match redirect.op {
+                RawRedirOp::Supported(
+                    super::grammar::RedirectOp::Out | super::grammar::RedirectOp::AppendOut,
+                ) => redirect.target.parameter(),
+                _ => None,
+            },
             target_resolvable: redirect.target.resolvable,
-            is_fd_target: redirect
-                .target
-                .text
-                .chars()
-                .all(|character| character.is_ascii_digit()),
+            is_fd_target: matches!(
+                redirect.op,
+                RawRedirOp::Supported(
+                    super::grammar::RedirectOp::DupOut | super::grammar::RedirectOp::DupIn
+                )
+            ) && redirect.target.is_fd_operand(),
             span: redirect.span,
             ordinal: index as u32 + 1,
         })
         .collect();
+    (assigns, argv, redirects)
+}
 
-    (assigns, argv, redirects, unresolvable)
+fn observations_state(
+    assigns: &[EnvAssign],
+    argv: &[ArgToken],
+    redirects: &[RedirectObs],
+) -> EvidenceState {
+    if redirects.iter().any(|r| r.op.is_none()) {
+        return EvidenceState::Invalid(reason::UNSUPPORTED_SYNTAX);
+    }
+    let opaque = argv
+        .iter()
+        .any(|a| !a.resolvable && a.parameter.is_none() && a.inline_parameter.is_none())
+        || assigns
+            .iter()
+            .any(|a| !a.resolvable && a.parameter.is_none())
+        || redirects
+            .iter()
+            .any(|r| !r.target_resolvable && r.parameter.is_none())
+        || argv.first().is_some_and(|a| !a.resolvable);
+    let parameter = argv
+        .iter()
+        .any(|a| a.parameter.is_some() || a.inline_parameter.is_some())
+        || assigns.iter().any(|a| a.parameter.is_some())
+        || redirects.iter().any(|r| r.parameter.is_some());
+    // Unknown wrapper/interpreter operands are not ordinary positional values.
+    // Structural names never select profiles or grant parameter permissions.
+    let wrapper = parameter
+        && argv
+            .first()
+            .is_some_and(|a| match super::executable::basename(&a.text) {
+                Some("bash" | "sh") => argv.iter().skip(1).any(|a| !a.resolvable),
+                Some("sudo" | "nohup" | "nice" | "timeout" | "env" | "xargs") => true,
+                _ => false,
+            });
+    let dynamic_code_or_destination = argv.first().is_some_and(|head| {
+        let name = super::executable::basename(&head.text);
+        matches!(
+            name,
+            Some(
+                "export"
+                    | "eval"
+                    | "exec"
+                    | "command"
+                    | "builtin"
+                    | "source"
+                    | "bash"
+                    | "sh"
+                    | "node"
+                    | "nodejs"
+                    | "python"
+                    | "python2"
+                    | "python3"
+                    | "perl"
+                    | "awk"
+                    | "ruby"
+                    | "php"
+                    | "lua"
+                    | "Rscript"
+                    | "deno"
+                    | "bun"
+            )
+        ) && argv.iter().skip(1).any(|a| !a.resolvable)
+    });
+    // Remaining declaration words containing `=` include append assignments
+    // and other unsupported forms. They cannot use ordinary argument grants.
+    let unmodeled_declaration = argv.first().is_some_and(|head| head.text == "export")
+        && argv.iter().skip(1).any(|arg| arg.text.contains('='));
+    if opaque || wrapper || dynamic_code_or_destination || unmodeled_declaration {
+        EvidenceState::Opaque(reason::OPAQUE_EXPANSION)
+    } else if parameter {
+        EvidenceState::Parameter
+    } else {
+        EvidenceState::Complete
+    }
 }
 
 fn retain_overflow_marker(
@@ -200,6 +300,8 @@ fn retain_overflow_marker(
 ) {
     if argv.is_empty() && redirects.is_empty() {
         argv.push(ArgToken {
+            parameter: None,
+            inline_parameter: None,
             text: seg.raw.trim().to_string(),
             resolvable: false,
             span: seg.span,
@@ -215,30 +317,48 @@ fn state_at_depth(depth: usize, state: EvidenceState) -> EvidenceState {
     }
 }
 
+// Apply outer shell obligations before recursive wrapper extraction, so a
+// nested interpreter sees inherited assignments when determining opacity.
+fn inherit_observations(
+    inherited: Option<&Part>,
+    assigns: &mut Vec<EnvAssign>,
+    redirects: &mut Vec<RedirectObs>,
+) {
+    let Some(parent) = inherited else { return };
+    assigns.splice(..0, parent.assigns.iter().cloned());
+    redirects.splice(..0, parent.redirects.iter().cloned());
+    for (i, assignment) in assigns.iter_mut().enumerate() {
+        assignment.ordinal = i as u32 + 1;
+    }
+    for (i, redirect) in redirects.iter_mut().enumerate() {
+        redirect.ordinal = i as u32 + 1;
+    }
+}
+
 fn split_heredoc_like(
     seg: &parse::Segment,
     relation: Relation,
-    ordinal: u32,
     parent: Option<usize>,
     depth: usize,
+    inherited: Option<&Part>,
     graph: &mut CommandEvidence,
 ) {
     // heredoc/here-string and malformed structure: invalid, but keep argv so
     // deny/ask still match the typed classification / raw text.
     let mut assigns: Vec<EnvAssign> = Vec::new();
     let mut argv: Vec<ArgToken> = Vec::new();
-    let mut unresolvable = false;
     for tok in seg.items.iter().filter_map(|it| match it {
         parse::Item::Tok(t) if t.kind == TokKind::Word => Some(t),
         _ => None,
     }) {
-        if !tok.resolvable {
-            unresolvable = true;
-        }
-        if argv.is_empty() && is_assignment(&tok.text) {
-            let name = tok.text[..tok.text.find('=').unwrap_or(0)].to_string();
+        if argv.is_empty()
+            && let Some((name, _)) = tok.source.split_once('=')
+            && super::parameter::is_name(name)
+        {
             assigns.push(EnvAssign {
-                name,
+                name: name.to_string(),
+                parameter: None,
+                prefix: true,
                 text: tok.text.clone(),
                 resolvable: tok.resolvable,
                 span: tok.span,
@@ -248,12 +368,16 @@ fn split_heredoc_like(
         }
         argv.push(ArgToken {
             text: tok.text.clone(),
+            parameter: None,
+            inline_parameter: None,
             resolvable: tok.resolvable,
             span: tok.span,
         });
     }
     let state = EvidenceState::Invalid(reason::UNSUPPORTED_SYNTAX);
-    let _ = unresolvable;
+    let mut redirects = Vec::new();
+    inherit_observations(inherited, &mut assigns, &mut redirects);
+    let ordinal = next_ordinal(graph, relation, parent);
     let (part_id, _) = push_part(
         seg.raw.trim().to_string(),
         relation,
@@ -261,7 +385,7 @@ fn split_heredoc_like(
         parent,
         assigns,
         argv,
-        Vec::new(),
+        redirects,
         state,
         None,
         graph,
@@ -297,8 +421,9 @@ fn push_part(
         facts: Vec::new(),
         state,
         dashdash,
+        bash_script_index: None,
     });
-    if !truncated && state.stable_code() != reason::OPAQUE_EXPANSION {
+    if !truncated && !matches!(state, EvidenceState::Opaque(_)) {
         graph.reasons.push(state.stable_code());
     }
     (id, truncated)
@@ -333,40 +458,84 @@ fn is_assignment(w: &str) -> bool {
 
 // ── Wrapper unwrapping (07 §7.2 step 2) ─────────────────────────────────────
 
+fn mark_opaque(part_id: usize, cause: &'static str, graph: &mut CommandEvidence) {
+    let state = &mut graph.parts[part_id].state;
+    if !matches!(*state, EvidenceState::Invalid(_)) {
+        *state = EvidenceState::Opaque(cause);
+    }
+}
+
 /// Wrapper interpretations unwrap into child parts (relation `wrapper`).
-/// `xargs` keeps its operand as an opaque child (stdiн-appended args are
+/// `xargs` keeps its operand as an opaque child (stdin-appended args are
 /// unconstrained); the xargs-v1 analyzer re-exposes it as analyzerCommand.
 fn unwrap_wrapper(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvidence) {
-    let head = part.argv.first().map(|a| a.text.clone());
-    if part.state == EvidenceState::Complete {
-        match head.as_deref() {
-            Some("bash") | Some("sh") => unwrap_bash(part, part_id, depth, graph),
-            Some("sudo") => unwrap_transparent(
-                part,
-                part_id,
-                depth,
-                graph,
-                reason::OPAQUE_EXPANSION,
-                "sudo without command",
-            ),
-            Some("nohup") => unwrap_transparent(
-                part,
-                part_id,
-                depth,
-                graph,
-                reason::OPAQUE_EXPANSION,
-                "nohup without command",
-            ),
-            Some("nice") => unwrap_nice(part, part_id, depth, graph),
-            Some("timeout") => unwrap_timeout(part, part_id, depth, graph),
-            Some("env") => unwrap_env(part, part_id, depth, graph),
-            Some("xargs") => unwrap_xargs(part, part_id, depth, graph),
-            _ => {}
-        }
+    let head = part.argv.first().and_then(|a| {
+        a.resolvable
+            .then(|| super::executable::basename(&a.text))
+            .flatten()
+            .map(str::to_owned)
+    });
+    if matches!(head.as_deref(), Some("bash" | "sh")) {
+        unwrap_shell(part, head.as_deref() == Some("bash"), depth, graph);
         return;
     }
-    if let Some("xargs") = head.as_deref() {
-        unwrap_xargs(part, part_id, depth, graph)
+    match head.as_deref() {
+        Some("sudo") => unwrap_prefix(
+            part,
+            part_id,
+            depth,
+            graph,
+            reason::OPAQUE_EXPANSION,
+            "sudo without command",
+        ),
+        Some("nohup") => unwrap_prefix(
+            part,
+            part_id,
+            depth,
+            graph,
+            reason::OPAQUE_EXPANSION,
+            "nohup without command",
+        ),
+        Some("nice") => unwrap_nice(part, part_id, depth, graph),
+        Some("timeout") => unwrap_timeout(part, part_id, depth, graph),
+        Some("env") => unwrap_env(part, part_id, depth, graph),
+        Some("xargs") => unwrap_xargs(part, part_id, depth, graph),
+        _ => {}
+    }
+}
+
+fn emit_wrapped(
+    part: &Part,
+    part_id: usize,
+    rest: Vec<ArgToken>,
+    supported: bool,
+    depth: usize,
+    graph: &mut CommandEvidence,
+) {
+    if rest
+        .first()
+        .is_none_or(|head| !head.resolvable || head.text.starts_with('-'))
+    {
+        mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
+        return;
+    }
+    let child_depth = depth + 1;
+    let state = observations_state(&part.assigns, &rest, &part.redirects);
+    let child_id = emit_child(
+        part_id,
+        part.raw.clone(),
+        part.assigns.clone(),
+        rest,
+        part.redirects.clone(),
+        state_at_depth(child_depth, state),
+        graph,
+    );
+    if !supported || part.state != EvidenceState::Complete {
+        mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
+    }
+    if child_depth <= MAX_SPLIT_DEPTH {
+        let child = graph.parts[child_id].clone();
+        unwrap_wrapper(child, child_id, child_depth, graph);
     }
 }
 
@@ -398,130 +567,87 @@ fn emit_child(
     .0
 }
 
-fn unwrap_bash(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvidence) {
+fn unwrap_shell(part: Part, bash: bool, depth: usize, graph: &mut CommandEvidence) {
+    let part_id = part.id;
     // Interpreter options are parsed in position, never searched for inside
     // script arguments or option values. Unmodeled startup flags stay opaque.
-    if part.argv.get(1).map(|w| w.text.as_str()) != Some("-c") {
-        let script_index = if part.argv.get(1).map(|w| w.text.as_str()) == Some("--") {
-            2
-        } else {
-            1
-        };
-        if part.argv[0].text == "bash"
-            && part
-                .argv
-                .get(script_index)
-                .is_some_and(|word| word.resolvable && absolute_script_operand(&word.text))
+    let first = part
+        .argv
+        .get(1)
+        .filter(|word| word.resolvable)
+        .map(|word| word.text.as_str());
+    if first != Some("-c") {
+        let script_index = if first == Some("--") { 2 } else { 1 };
+        if bash
+            && part.argv.get(script_index).is_some_and(|word| {
+                word.resolvable
+                    && word.text.starts_with('/')
+                    && super::executable::basename(&word.text).is_some()
+            })
         {
-            emit_child(
-                part_id,
-                part.raw.clone(),
-                part.assigns.clone(),
-                part.argv[script_index..].to_vec(),
-                part.redirects.clone(),
-                state_at_depth(depth + 1, EvidenceState::Complete),
-                graph,
-            );
-            // The file's exact path selects its policy. Its basename is not
-            // another interpreter invocation and its contents are never read.
-            if part.assigns.is_empty() {
-                collapse(part_id, graph);
-            } else {
-                graph.parts[part_id].state = EvidenceState::Opaque(reason::OPAQUE_EXPANSION);
-            }
-            return;
+            emit_bash_script(&part, script_index, depth + 1, graph);
+        } else {
+            mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
         }
-        graph.parts[part_id].state = EvidenceState::Opaque(reason::OPAQUE_EXPANSION);
         return;
     }
-    let Some(operand) = part.argv.get(2) else {
-        graph.parts[part_id].state = EvidenceState::Opaque(reason::OPAQUE_EXPANSION);
+    let Some(operand) = part.argv.get(2).filter(|word| word.resolvable) else {
+        mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
         return;
     };
+
     // Visible environment can trigger execution before the operand (BASH_ENV,
-    // loader hooks, imported functions, etc.). String coverage is not a proof
-    // of startup semantics. Retain this opaque parent, but still expose children
-    // so their restrictive votes participate.
-    //
+    // loader hooks, imported functions, etc.). String coverage cannot prove
+    // startup semantics. Keep the parent opaque but expose restrictive children.
     // Trailing words set $0/$1, not child argv. Until bindings are modeled they
-    // also retain an opaque parent; never append them to a child's arguments.
-    if part.assigns.is_empty() && part.argv.len() == 3 {
-        collapse(part_id, graph);
-    } else {
-        graph.parts[part_id].state = EvidenceState::Opaque(reason::OPAQUE_EXPANSION);
+    // also make the parent opaque.
+    if !part.assigns.is_empty() || part.argv.len() != 3 || !part.state.can_allow() {
+        mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
     }
-    emit_sh_children(&part, &operand.text, depth + 1, graph);
-}
-
-fn absolute_script_operand(path: &str) -> bool {
-    path.starts_with('/')
-        && !path.chars().any(|c| c.is_ascii_control())
-        && path[1..]
-            .split('/')
-            .all(|component| !matches!(component, "" | "." | ".."))
-}
-
-fn emit_sh_children(parent: &Part, operand: &str, depth: usize, graph: &mut CommandEvidence) {
-    let part_id = parent.id;
-    let children_scanned = parse::scan(operand.trim());
-    // emit each segment of the operand as a wrapper child, mirroring shell
-    for seg in &children_scanned.segments {
-        let (assigns, mut argv, redirects, unresolvable) = segment_observations(seg);
-        let mut assigns = [parent.assigns.clone(), assigns].concat();
-        let mut redirects = [parent.redirects.clone(), redirects].concat();
-        for (index, assign) in assigns.iter_mut().enumerate() {
-            assign.ordinal = index as u32 + 1;
-        }
-        for (index, redirect) in redirects.iter_mut().enumerate() {
-            redirect.ordinal = index as u32 + 1;
-        }
-        if depth <= MAX_SPLIT_DEPTH {
-            for (inner, _span) in seg
-                .items
-                .iter()
-                .filter_map(|it| match it {
-                    parse::Item::Tok(t) if !t.subtexts.is_empty() => Some(t.subtexts.clone()),
-                    _ => None,
-                })
-                .flatten()
-            {
-                extract_raw(
-                    inner.trim(),
-                    depth + 1,
-                    Relation::CommandSubstitution,
-                    next_ordinal(graph, Relation::CommandSubstitution, Some(part_id)),
-                    Some(part_id),
-                    graph,
-                );
-            }
-        }
-        let state = if children_scanned.malformed || seg.heredoc {
-            EvidenceState::Invalid(reason::UNSUPPORTED_SYNTAX)
-        } else if unresolvable {
-            EvidenceState::Opaque(reason::OPAQUE_EXPANSION)
-        } else {
-            EvidenceState::Complete
-        };
-        if depth > MAX_SPLIT_DEPTH {
-            retain_overflow_marker(seg, &mut argv, &redirects);
-        }
-        let child_id = emit_child(
-            part_id,
-            seg.raw.trim().to_string(),
-            assigns,
-            argv,
-            redirects,
-            state_at_depth(depth, state),
-            graph,
-        );
-        if depth <= MAX_SPLIT_DEPTH {
-            let child = graph.parts[child_id].clone();
-            unwrap_wrapper(child, child_id, depth, graph);
-        }
+    let start = graph.parts.len();
+    extract_raw(
+        &operand.text,
+        depth + 1,
+        Relation::Wrapper,
+        Some(part_id),
+        Some(&part),
+        graph,
+    );
+    if graph.parts.len() == start {
+        mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
     }
 }
 
-fn unwrap_transparent(
+fn emit_bash_script(part: &Part, script_index: usize, depth: usize, graph: &mut CommandEvidence) {
+    let argv = &part.argv[script_index..];
+    graph.parts[part.id].bash_script_index = Some(script_index);
+    // The script receives its own `--` verbatim, but a generic child profile
+    // can consume it as an option boundary. Until that distinction is
+    // modeled, do not allow the invocation on a proof that may omit a word.
+    if !part.assigns.is_empty()
+        || argv[1..]
+            .iter()
+            .any(|arg| arg.resolvable && arg.text == "--")
+    {
+        mark_opaque(part.id, reason::OPAQUE_EXPANSION, graph);
+    }
+    // The literal script path selects its policy. Never unwrap the filename
+    // again, even if its basename is itself a supported wrapper name.
+    emit_child(
+        part.id,
+        part.raw.clone(),
+        part.assigns.clone(),
+        argv.to_vec(),
+        part.redirects.clone(),
+        state_at_depth(
+            depth,
+            observations_state(&part.assigns, argv, &part.redirects),
+        ),
+        graph,
+    );
+}
+
+fn unwrap_prefix(
     part: Part,
     part_id: usize,
     depth: usize,
@@ -531,120 +657,82 @@ fn unwrap_transparent(
 ) {
     let rest: Vec<ArgToken> = part.argv[1..].to_vec();
     if rest.is_empty() {
-        graph.parts[part_id].state = EvidenceState::Opaque(empty_reason);
+        mark_opaque(part_id, empty_reason, graph);
         return;
     }
     if rest[0].text.starts_with('-') {
-        graph.parts[part_id].state = EvidenceState::Opaque(opt_reason);
+        mark_opaque(part_id, opt_reason, graph);
         return;
     }
-    let child_depth = depth + 1;
-    let ids = emit_child(
-        part_id,
-        part.raw.clone(),
-        part.assigns.clone(),
-        rest,
-        part.redirects.clone(),
-        state_at_depth(child_depth, EvidenceState::Complete),
-        graph,
-    );
-    collapse(part_id, graph);
-    if child_depth <= MAX_SPLIT_DEPTH {
-        let child = graph.parts[ids].clone();
-        unwrap_wrapper(child, ids, child_depth, graph);
-    }
+    emit_wrapped(&part, part_id, rest, true, depth, graph);
 }
 
 fn unwrap_nice(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvidence) {
     let mut rest: Vec<ArgToken> = part.argv[1..].to_vec();
+    let mut supported = true;
     if rest.first().map(|w| w.text.as_str()) == Some("-n") {
-        rest.drain(..2.min(rest.len()));
+        let Some(priority) = rest.get(1) else {
+            mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
+            return;
+        };
+        supported = priority.resolvable && priority.text.parse::<i64>().is_ok();
+        rest.drain(..2);
     } else if rest
         .first()
         .map(|w| w.text.starts_with('-'))
         .unwrap_or(false)
     {
-        graph.parts[part_id].state = EvidenceState::Opaque(reason::OPAQUE_EXPANSION);
+        mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
         return;
     }
     if rest.is_empty() {
-        graph.parts[part_id].state = EvidenceState::Opaque("nice without command");
+        mark_opaque(part_id, "nice without command", graph);
         return;
     }
-    let child_depth = depth + 1;
-    let child_id = emit_child(
-        part_id,
-        part.raw.clone(),
-        part.assigns.clone(),
-        rest,
-        part.redirects.clone(),
-        state_at_depth(child_depth, EvidenceState::Complete),
-        graph,
-    );
-    collapse(part_id, graph);
-    if child_depth <= MAX_SPLIT_DEPTH {
-        let child = graph.parts[child_id].clone();
-        unwrap_wrapper(child, child_id, child_depth, graph);
-    }
+    emit_wrapped(&part, part_id, rest, supported, depth, graph);
 }
 
 fn unwrap_timeout(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvidence) {
     let mut rest: Vec<ArgToken> = part.argv[1..].to_vec();
-    match rest.first().map(|w| w.text.clone()) {
-        None => graph.parts[part_id].state = EvidenceState::Opaque("timeout without duration"),
-        Some(w) if w.starts_with("--") => {
-            graph.parts[part_id].state = EvidenceState::Opaque(reason::OPAQUE_EXPANSION)
-        }
+    match rest
+        .first()
+        .filter(|w| w.resolvable)
+        .map(|w| w.text.clone())
+    {
+        None => mark_opaque(part_id, "timeout without duration", graph),
+        Some(w) if w.starts_with("--") => mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph),
         Some(w) => {
             if !is_duration(&w) {
-                graph.parts[part_id].state = EvidenceState::Opaque("timeout without duration");
+                mark_opaque(part_id, "timeout without duration", graph);
                 return;
             }
             rest.drain(0..1);
             if matches!(rest.first(), Some(f) if f.text.starts_with('-') && f.text.len() > 1) {
-                graph.parts[part_id].state = EvidenceState::Opaque(reason::OPAQUE_EXPANSION);
+                mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
                 return;
             }
             if rest.is_empty() {
-                graph.parts[part_id].state = EvidenceState::Opaque("timeout without command");
+                mark_opaque(part_id, "timeout without command", graph);
                 return;
             }
-            let child_depth = depth + 1;
-            let child_id = emit_child(
-                part_id,
-                part.raw.clone(),
-                part.assigns.clone(),
-                rest,
-                part.redirects.clone(),
-                state_at_depth(child_depth, EvidenceState::Complete),
-                graph,
-            );
-            collapse(part_id, graph);
-            if child_depth <= MAX_SPLIT_DEPTH {
-                let child = graph.parts[child_id].clone();
-                unwrap_wrapper(child, child_id, child_depth, graph);
-            }
+            emit_wrapped(&part, part_id, rest, true, depth, graph);
         }
     }
 }
 
 fn unwrap_env(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvidence) {
     let mut rest: Vec<ArgToken> = Vec::new();
-    let mut assigns = part.assigns.clone();
     let mut idx = 1usize;
     let mut opaque: Option<&'static str> = None;
     while idx < part.argv.len() {
         let w = &part.argv[idx];
         if is_assignment(&w.text) {
-            assigns.push(EnvAssign {
-                name: w.text[..w.text.find('=').expect("assignment has =")].to_string(),
-                text: w.text.clone(),
-                resolvable: w.resolvable,
-                span: w.span,
-                ordinal: assigns.len() as u32 + 1,
-            });
             idx += 1;
             continue;
+        }
+        if !w.resolvable {
+            mark_opaque(part_id, reason::OPAQUE_EXPANSION, graph);
+            return;
         }
         if w.text.starts_with('-') {
             opaque = Some(reason::OPAQUE_EXPANSION);
@@ -654,29 +742,16 @@ fn unwrap_env(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvide
         break;
     }
     if let Some(reason) = opaque {
-        graph.parts[part_id].state = EvidenceState::Opaque(reason);
+        mark_opaque(part_id, reason, graph);
         return;
     }
     if rest.is_empty() {
-        graph.parts[part_id].state = EvidenceState::Opaque("env without command");
+        mark_opaque(part_id, "env without command", graph);
         return;
     }
-    // Keep every assignment occurrence, including shadowed values, for coverage.
-    let child_depth = depth + 1;
-    let child_id = emit_child(
-        part_id,
-        part.raw.clone(),
-        assigns,
-        rest,
-        part.redirects.clone(),
-        state_at_depth(child_depth, EvidenceState::Complete),
-        graph,
-    );
-    collapse(part_id, graph);
-    if child_depth <= MAX_SPLIT_DEPTH {
-        let child = graph.parts[child_id].clone();
-        unwrap_wrapper(child, child_id, child_depth, graph);
-    }
+    // Utility assignment operands are not direct prefix-assignment evidence.
+    // Keep that unsupported wrapper visible instead of dropping destinations.
+    emit_wrapped(&part, part_id, rest, idx == 1, depth, graph);
 }
 
 fn unwrap_xargs(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvidence) {
@@ -703,15 +778,7 @@ fn unwrap_xargs(part: Part, part_id: usize, depth: usize, graph: &mut CommandEvi
             graph,
         );
     }
-    graph.parts[part_id].state = EvidenceState::Opaque("xargs executes from stdin");
-}
-
-/// Mark a wrapper part as unwrapped into its children: it keeps no votes of
-/// its own (the child parts carry the execution semantics).
-fn collapse(part_id: usize, graph: &mut CommandEvidence) {
-    if !graph.collapsed.contains(&part_id) {
-        graph.collapsed.push(part_id);
-    }
+    mark_opaque(part_id, "xargs executes from stdin", graph);
 }
 
 fn is_duration(w: &str) -> bool {

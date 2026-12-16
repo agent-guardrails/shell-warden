@@ -9,14 +9,16 @@
 //   invalid  — malformed or unsupported structure, or a resource/evidence
 //              limit overflow.
 //
-// allow may only emit from a `complete` part that passes coverage validation;
+// allow emits only from supported complete/parameter parts after full proof;
 // deny/ask may still match the typed classification (e.g. facts) or raw text.
 
 use super::grammar::Relation;
+use super::parameter::ParameterWord;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceState {
     Complete,
+    Parameter,
     Opaque(&'static str),
     Invalid(&'static str),
 }
@@ -25,13 +27,14 @@ impl EvidenceState {
     pub fn stable_code(self) -> &'static str {
         match self {
             EvidenceState::Complete => "complete",
+            EvidenceState::Parameter => "parameter-expansion",
             EvidenceState::Opaque(reason) => reason,
             EvidenceState::Invalid(reason) => reason,
         }
     }
 
     pub fn can_allow(self) -> bool {
-        matches!(self, EvidenceState::Complete)
+        matches!(self, EvidenceState::Complete | EvidenceState::Parameter)
     }
 }
 
@@ -54,19 +57,34 @@ pub mod reason {
     pub const REDIRECT_POLICY_UNCOVERED: &str = "redirect-policy-uncovered";
 }
 
-/// One positional-argument token (decoded literal; confusion-safe flags).
+/// One argv or option-value token (decoded literal; confusion-safe flags).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArgToken {
     pub text: String,
-    /// Fully known literal value. `false` ⇒ opaque (`\$…` marker kept).
+    pub parameter: Option<ParameterWord>,
+    /// Source-proven `--literal-alias="$NAME/suffix"` candidate. This is
+    /// not a leading-parameter word; only declared inline option parsing
+    /// can establish its value role.
+    pub inline_parameter: Option<ParameterWord>,
+    /// Fully known literal value. `false` keeps the effective value unknown,
+    /// even when supported parameter evidence is present.
     pub resolvable: bool,
     pub span: (usize, usize),
+}
+
+impl ArgToken {
+    pub fn value(&self) -> super::value::ValueRef<'_> {
+        super::value::ValueRef::new(&self.text, self.parameter.as_ref(), self.resolvable)
+    }
 }
 
 /// Environment assignment evidence: literal name + literal value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvAssign {
     pub name: String,
+    pub parameter: Option<ParameterWord>,
+    /// True for command-prefix assignments, false for declaration operands.
+    pub prefix: bool,
     pub text: String,
     pub resolvable: bool,
     pub span: (usize, usize),
@@ -82,6 +100,7 @@ pub struct RedirectObs {
     pub op: Option<super::grammar::RedirectOp>,
     pub source_fd: Option<u32>,
     pub target: String,
+    pub parameter: Option<ParameterWord>,
     pub target_resolvable: bool,
     pub is_fd_target: bool,
     pub span: (usize, usize),
@@ -122,6 +141,9 @@ pub struct Part {
     /// `--` boundary position: option recognition ends here; every token
     /// after it is a positional argument. None = no `--` seen.
     pub dashdash: Option<usize>,
+    /// Script operand index on a recognized Bash interpreter parent. Words
+    /// from this index onward are not interpreter options.
+    pub(super) bash_script_index: Option<usize>,
 }
 
 impl Part {
@@ -138,10 +160,6 @@ pub struct CommandEvidence {
     pub reasons: Vec<&'static str>,
     /// True when the evidence-item cap blocked further collection.
     pub overflow: bool,
-    /// Parts transparently unwrapped into wrapper children (the wrapper's
-    /// own argv was re-evaluated as the child part); they carry no
-    /// independent execution and no votes of their own.
-    pub collapsed: Vec<usize>,
 }
 
 impl CommandEvidence {
@@ -151,7 +169,6 @@ impl CommandEvidence {
             parts: Vec::new(),
             reasons: Vec::new(),
             overflow: false,
-            collapsed: Vec::new(),
         }
     }
 }

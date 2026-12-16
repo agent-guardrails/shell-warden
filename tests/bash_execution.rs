@@ -1,5 +1,5 @@
 // https://github.com/agent-guardrails/shell-warden/issues/74
-// Payloads are checker inputs only. Never execute the represented shell commands.
+// Only the checker process runs; the shell text is inert letter data.
 use serde_json::{Value, json};
 use shell_warden::checker::config::load_str;
 use shell_warden::checker::evidence::EvidenceState;
@@ -7,14 +7,18 @@ use shell_warden::checker::grammar::Relation;
 use shell_warden::checker::letter::Letter;
 use shell_warden::checker::pipeline::evaluate;
 use shell_warden::checker::split::extract;
+use shell_warden::checker::verdict::VerdictEnvelope;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn profile(id: &str, executable: &str, arguments: Value) -> Value {
+const SCRIPT: &str = "/opt/tools/service-cli.sh";
+const INVOCATION: &str = "bash /opt/tools/service-cli.sh list-items 123";
+
+fn profile(id: &str, head: &str, arguments: Value) -> Value {
     json!({
-        "id": id, "executables": [executable], "options": {},
+        "id": id, "executables": [head], "options": {},
         "rules": [{
-            "id": "allow", "action": "allow",
+            "id": format!("{id}-allow"), "action": "allow",
             "match": {
                 "classification": "complete", "arguments": arguments,
                 "options": {"none": true}, "environment": {"none": true},
@@ -25,22 +29,60 @@ fn profile(id: &str, executable: &str, arguments: Value) -> Value {
     })
 }
 
+fn nested(profile: &str) -> Value {
+    json!({"relation": "wrapper", "occurrence": "all", "profile": profile,
+           "classification": "complete", "verdict": "allow"})
+}
+
+fn wrapper(id: &str, head: &str, arguments: Value, child: &str) -> Value {
+    let mut profile = profile(id, head, arguments);
+    profile["rules"][0]["match"]["nestedParts"] = json!({"all": [nested(child)]});
+    profile
+}
+
+fn shell_command(head: &str) -> Value {
+    let mut profile = wrapper(head, head, json!({"exact": []}), "probe");
+    profile["options"]["command"] = json!({"aliases": ["-c"], "arity": 1});
+    profile["rules"][0]["match"]["options"] = json!({"allowed": [
+        {"option": "command", "required": true, "repeatable": false,
+         "values": {"each": {"oneOf": ["probe"]}}}
+    ]});
+    profile
+}
+
 fn policy() -> Value {
-    let mut denied = profile("blocked", "blocked", json!({"exact": []}));
-    denied["rules"] = json!([{
-        "id": "deny", "action": "deny", "message": "Use an approved command.",
+    let mut bash = shell_command("bash");
+    bash["executables"] = json!(["bash", "/bin/bash"]);
+    let script_mode = wrapper(
+        "bash-script",
+        "bash",
+        json!({"exact": [SCRIPT, "list-items", "123"]}),
+        "script",
+    );
+    bash["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(script_mode["rules"][0].clone());
+
+    let mut script = profile("script", SCRIPT, json!({"exact": ["list-items", "123"]}));
+    script["rules"].as_array_mut().unwrap().push(json!({
+        "id": "deny-mutation", "action": "deny", "message": "Read-only operation required.",
+        "match": {"arguments": {"containsAny": ["delete-items"]}}
+    }));
+    let mut blocked = profile("blocked", "blocked", json!({"exact": []}));
+    blocked["rules"] = json!([{
+        "id": "deny-blocked", "action": "deny", "message": "Use an approved command.",
         "match": {"arguments": {"exact": []}}
     }]);
     json!({
-        "version": 2,
-        "defaults": {"action": "ask", "redirectPolicy": "none"},
+        "version": 4,
+        "defaults": {"action": "ask", "redirectPolicy": "no-redirects"},
         "redirectPolicies": {
-            "none": {"redirects": {"none": true}, "paths": {"none": true}}
+            "no-redirects": {"redirects": {"none": true}, "paths": {"none": true}}
         },
         "profiles": [
-            profile("probe", "probe", json!({"exact": []})),
-            profile("script", "/approved/task.sh", json!({"exact": ["safe"]})),
-            denied
+            bash, script, profile("probe", "probe", json!({"exact": []})),
+            shell_command("sh"), blocked
         ]
     })
 }
@@ -53,294 +95,475 @@ fn letter(raw: &str) -> Value {
     })
 }
 
-fn verdict(config: &Value, raw: &str) -> Value {
-    let config = load_str(&config.to_string()).expect("valid policy");
-    let letter = Letter::from_bytes(letter(raw).to_string().as_bytes()).unwrap();
-    serde_json::to_value(evaluate(&config, &letter)).unwrap()
+fn evaluate_letter(config: &Value, input: &Value, count: usize) -> Value {
+    let config = load_str(&config.to_string()).expect("valid v4 policy");
+    let letter = Letter::from_bytes(input.to_string().as_bytes()).expect("valid test letter");
+    let result = VerdictEnvelope::new(evaluate(&config, &letter));
+    result
+        .validate_against("bash-test", count)
+        .expect("valid verdict envelope");
+    serde_json::to_value(result).unwrap()["result"].clone()
+}
+
+#[track_caller]
+fn outcome(config: &Value, raw: &str, expected: &str) -> Value {
+    let result = evaluate_letter(config, &letter(raw), 1);
+    assert_eq!(result["verdict"], expected, "{raw}: {result}");
+    result["commands"][0].clone()
 }
 
 #[test]
-fn startup_environment_never_disappears() {
+fn exact_bash_parent_and_script_child_allow_standalone_and_in_chains() {
     let config = policy();
-    assert_eq!(verdict(&config, "bash -c 'probe'")["verdict"], "allow");
+
     for raw in [
-        "BASH_ENV=/tmp/inject.sh bash -c 'probe'",
-        "env BASH_ENV=/tmp/inject.sh bash -c 'probe'",
-        "LANG=C BASH_ENV=/tmp/inject.sh bash -c 'probe'",
-        "env LANG=C BASH_ENV=/tmp/inject.sh bash -c 'probe'",
-        "BASH_ENV=/tmp/inject.sh nohup env LANG=C bash -c 'probe'",
-        "env BASH_ENV=/tmp/inject.sh nice -n 1 timeout 5 bash -c 'probe'",
-        "bash -c 'env BASH_ENV=/tmp/inject.sh bash -c \"probe\"'",
-        "BASH_ENV= bash -c 'probe'",
-        "SHELLOPTS=xtrace bash -c 'probe'",
-        "LD_PRELOAD=/tmp/inject.so bash -c 'probe'",
-        "ENV=/tmp/inject.sh sh -c 'probe'",
-        "BASH_ENV=/tmp/inject.sh bash /approved/task.sh safe",
+        INVOCATION,
+        "bash -- /opt/tools/service-cli.sh list-items 123",
+        "/bin/bash '/opt/tools/service-cli.sh' list-items 123",
+        "probe && bash /opt/tools/service-cli.sh list-items 123; probe",
+        "probe | bash /opt/tools/service-cli.sh list-items 123",
+        "bash /opt/tools/service-cli.sh list-items 123 # comment\nprobe",
     ] {
-        let result = verdict(&config, raw);
-        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
-        let graph = extract(raw);
-        assert!(
-            graph.parts.iter().any(|part| {
-                !graph.collapsed.contains(&part.id)
-                    && matches!(part.state, EvidenceState::Opaque(_))
-                    && !part.assigns.is_empty()
-            }),
-            "{raw}: {graph:?}"
+        outcome(&config, raw, "allow");
+    }
+
+    let evaluation = outcome(&config, INVOCATION, "allow");
+    assert_eq!(
+        evaluation["facts"]["selectedProfiles"],
+        json!(["bash", "script"])
+    );
+    let votes = evaluation["facts"]["votes"].as_array().unwrap();
+    assert_eq!(votes.len(), 2);
+    for vote in ["allow:bash-script-allow", "allow:script-allow"] {
+        assert!(votes.contains(&json!(vote)), "{votes:?}");
+    }
+}
+
+#[test]
+fn canonical_two_profile_fixture_enrolls_only_the_list_operation() {
+    let config = serde_json::from_str(include_str!("config_v4/valid/bash-script.json")).unwrap();
+
+    outcome(&config, INVOCATION, "allow");
+    outcome(
+        &config,
+        "bash -- /opt/tools/service-cli.sh list-items 123",
+        "allow",
+    );
+    outcome(
+        &config,
+        "bash /opt/tools/service-cli.sh -- list-items 123",
+        "ask",
+    );
+    outcome(
+        &config,
+        "bash /opt/tools/service-cli.sh delete-items 123",
+        "ask",
+    );
+}
+
+#[test]
+fn missing_parent_child_or_nested_opt_in_asks() {
+    let mut missing_parent_allow = policy();
+    missing_parent_allow["profiles"][0]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+
+    let mut missing_child_allow = policy();
+    missing_child_allow["profiles"][1]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+
+    let mut missing_nested_coverage = policy();
+    missing_nested_coverage["profiles"][0]["rules"][1]["match"]["nestedParts"] =
+        json!({"none": true});
+
+    outcome(&missing_parent_allow, INVOCATION, "ask");
+    outcome(&missing_child_allow, INVOCATION, "ask");
+    outcome(&missing_nested_coverage, INVOCATION, "ask");
+    outcome(
+        &policy(),
+        "/other/bin/bash /opt/tools/service-cli.sh list-items 123",
+        "ask",
+    );
+}
+
+#[test]
+fn unsupported_and_uncovered_operands_ask_without_dropping_arguments() {
+    let config = policy();
+
+    for raw in [
+        "bash /tmp/service-cli.sh list-items 123",
+        "bash ./service-cli.sh list-items 123",
+        "bash service-cli.sh list-items 123",
+        "bash /opt/tools/../tools/service-cli.sh list-items 123",
+        "bash /opt//tools/service-cli.sh list-items 123",
+        "bash \"$SCRIPT\" list-items 123",
+        "bash /opt/tools/service-cli.sh list-items 456",
+        "bash /opt/tools/service-cli.sh list-items 123 extra",
+        "bash /opt/tools/service-cli.sh list-items 123 ''",
+        "bash /opt/tools/service-cli.sh list-items 123 \"\"",
+        "bash /opt/tools/service-cli.sh list-items 123\r",
+        "bash /opt/tools/service-cli.sh list-items $(probe)",
+        "bash $(probe) list-items 123",
+        "bash -s /opt/tools/service-cli.sh list-items 123",
+        "sh /opt/tools/service-cli.sh list-items 123",
+        "probe | bash /tmp/service-cli.sh list-items 123",
+        "bash /tmp/service-cli.sh list-items 123 & probe",
+    ] {
+        outcome(&config, raw, "ask");
+    }
+}
+
+#[test]
+fn script_dash_c_is_positional_for_bash_and_option_for_the_script_profile() {
+    let mut config = policy();
+    config["profiles"][0]["rules"][1]["match"]["arguments"] =
+        json!({"exact": [SCRIPT, "-c", "probe"]});
+    config["profiles"][1]["options"]["mode"] = json!({"aliases": ["-c"], "arity": 1});
+    config["profiles"][1]["rules"][0]["match"]["arguments"] = json!({"exact": []});
+    config["profiles"][1]["rules"][0]["match"]["options"] = json!({"allowed": [
+        {"option": "mode", "required": true, "repeatable": false,
+         "values": {"each": {"oneOf": ["probe"]}}}
+    ]});
+
+    for raw in [
+        "bash /opt/tools/service-cli.sh -c probe",
+        "bash -- /opt/tools/service-cli.sh -c probe",
+    ] {
+        let result = outcome(&config, raw, "allow");
+        assert_eq!(
+            result["facts"]["selectedProfiles"],
+            json!(["bash", "script"])
         );
     }
+    outcome(&config, "bash /tmp/service-cli.sh -c probe", "ask");
 }
 
 #[test]
-fn startup_context_cannot_be_approved_as_an_environment_string() {
+fn script_side_dashdash_keeps_an_opaque_parent_and_restrictive_child() {
     let mut config = policy();
-    config["profiles"][0]["rules"][0]["match"]["environment"] = json!({"all": [{
-        "name": "BASH_ENV", "value": {"oneOf": ["/tmp/inject.sh"]},
-        "prefix": true, "occurrence": "all"
-    }]});
-    assert_eq!(
-        verdict(&config, "BASH_ENV=/tmp/inject.sh probe")["verdict"],
-        "allow"
+    // Cover `--` on the Bash parent, and the same arguments without it on the
+    // child. Semantic opacity, not a missing parent match, prevents an allow.
+    config["profiles"][0]["rules"][1]["match"]["arguments"] =
+        json!({"exact": [SCRIPT, "--", "list-items", "123"]});
+
+    let result = outcome(
+        &config,
+        "bash /opt/tools/service-cli.sh -- list-items 123",
+        "ask",
     );
-    assert_eq!(
-        verdict(&config, "BASH_ENV=/tmp/inject.sh bash -c 'probe'")["verdict"],
-        "ask"
+    assert_eq!(result["facts"]["evidence"], "opaque");
+    outcome(
+        &config,
+        "bash /opt/tools/service-cli.sh -- delete-items 123",
+        "deny",
+    );
+    outcome(
+        &policy(),
+        "bash /opt/tools/service-cli.sh -- list-items 123",
+        "ask",
     );
 }
 
 #[test]
-fn explicit_script_path_and_arguments_select_the_script_profile() {
-    let config = policy();
+fn quotes_and_escapes_do_not_erase_script_arguments() {
+    let mut config = policy();
+    config["profiles"][0]["rules"][1]["match"]["arguments"] =
+        json!({"exact": [SCRIPT, "", "list-items", "123"]});
+    config["profiles"][1]["rules"][0]["match"]["arguments"] =
+        json!({"exact": ["", "list-items", "123"]});
+
     for raw in [
-        "/approved/task.sh safe",
-        "bash /approved/task.sh safe",
-        "bash -- /approved/task.sh safe",
-        "env nohup bash /approved/task.sh safe",
-        "bash -c 'bash /approved/task.sh safe'",
+        "bash /opt/tools/service-cli.sh '' list-items 123",
+        "bash /opt/tools/service-cli.sh \"\" list-items 123",
     ] {
-        assert_eq!(verdict(&config, raw)["verdict"], "allow", "{raw}");
+        outcome(&config, raw, "allow");
+    }
+    outcome(&config, INVOCATION, "ask");
+
+    let mut config = policy();
+    config["redirectPolicies"]["reports"] = report_redirects();
+    config["defaults"]["redirectPolicy"] = json!("reports");
+    for raw in [
+        "bash /opt/tools/service-cli.sh list-items 123 >/reports/out",
+        "bash /opt/tools/service-cli.sh list-items 123 2>/reports/out",
+        "bash /opt/tools/service-cli.sh list-items 123 2\\\n>/reports/out",
+    ] {
+        outcome(&config, raw, "allow");
     }
     for raw in [
-        "bash /other/task.sh safe",
-        "bash /approved/task.sh unsafe",
-        "bash /approved/task.sh safe extra",
-        "bash /approved/task.sh safe ''",
-        "bash /approved/task.sh safe \"\"",
-        "bash ./task.sh safe",
-        "bash task.sh safe",
-        "bash /approved/../approved/task.sh safe",
-        "bash /approved//task.sh safe",
-        "bash $SCRIPT safe",
-        "bash -s /approved/task.sh safe",
-        "sh /approved/task.sh safe",
+        "bash /opt/tools/service-cli.sh list-items 123 '2'>/reports/out",
+        "bash /opt/tools/service-cli.sh list-items 123 \"2\">/reports/out",
+        r"bash /opt/tools/service-cli.sh list-items 123 \2>/reports/out",
+        "bash /opt/tools/service-cli.sh list-items 123 2''>/reports/out",
     ] {
-        assert_eq!(verdict(&config, raw)["verdict"], "ask", "{raw}");
+        outcome(&config, raw, "ask");
+        let graph = extract(raw);
+        assert_eq!(graph.parts[1].argv[3].text, "2", "{raw}");
+        assert_eq!(graph.parts[1].redirects[0].source_fd, None, "{raw}");
     }
-    let graph = extract("bash -- /approved/task.sh safe");
-    let script = graph.parts.last().unwrap();
+}
+
+#[test]
+fn script_filename_does_not_dispatch_wrapper_extraction_again() {
+    let graph = extract("bash /approved/bash -c blocked");
+
+    assert_eq!(graph.parts.len(), 2);
+    let script = &graph.parts[1];
     assert_eq!(script.relation, Relation::Wrapper);
     assert_eq!(script.parent, Some(0));
-    assert_eq!(script.argv[0].text, "/approved/task.sh");
-    assert_eq!(script.argv[1].text, "safe");
+    let words: Vec<_> = script.argv.iter().map(|arg| arg.text.as_str()).collect();
+    assert_eq!(words, ["/approved/bash", "-c", "blocked"]);
 }
 
 #[test]
-fn interpreter_mode_is_not_inferred_from_a_later_script_argument() {
-    let config = policy();
+fn startup_context_cannot_be_authorized_as_an_environment_string() {
+    let mut config = policy();
+    for (profile, rule) in [(0, 0), (0, 1), (1, 0), (2, 0), (3, 0)] {
+        config["profiles"][profile]["rules"][rule]["match"]["environment"] = json!({"all": [
+            {"name": "STARTUP", "value": {"oneOf": [""]}, "prefix": true, "occurrence": "all"},
+            {"name": "BASH_ENV", "value": {"oneOf": ["/startup"]}, "prefix": true, "occurrence": "all"},
+            {"name": "ENV", "value": {"oneOf": ["/startup"]}, "prefix": true, "occurrence": "all"}
+        ]});
+    }
+    let env = wrapper(
+        "env",
+        "env",
+        json!({"exact": ["BASH_ENV=/startup", "bash", SCRIPT, "list-items", "123"]}),
+        "bash",
+    );
+    config["profiles"].as_array_mut().unwrap().push(env);
+
+    outcome(&config, "STARTUP= BASH_ENV=/startup probe", "allow");
+    outcome(
+        &config,
+        &format!("env BASH_ENV=/startup {INVOCATION}"),
+        "ask",
+    );
     for raw in [
-        "bash /untrusted/task.sh -c probe",
-        "bash -- /untrusted/task.sh -c probe",
-        "bash /approved/task.sh -c probe",
-        "bash -- -c probe",
-        "bash --rcfile /tmp/inject.sh -c probe",
-        "bash --init-file /tmp/inject.sh -c probe",
-        "bash -l -c probe",
-        "bash -i -c probe",
-        "bash -O extdebug -c probe",
-        "bash -lc probe",
-        "bash -c",
-        "bash -c 'probe' ignored",
+        "STARTUP= BASH_ENV=/startup bash -c 'probe'",
+        "STARTUP= BASH_ENV=/startup bash /opt/tools/service-cli.sh list-items 123",
+        "ENV=/startup sh -c 'probe'",
     ] {
-        assert_eq!(verdict(&config, raw)["verdict"], "ask", "{raw}");
+        let result = outcome(&config, raw, "ask");
+        assert_eq!(result["facts"]["evidence"], "opaque", "{raw}: {result}");
     }
 }
 
 #[test]
-fn wrapper_evidence_is_preserved_with_distinct_occurrences() {
-    let graph = extract("A=outer env A=inner B=2 nohup probe >/outer");
-    let part = graph.parts.last().unwrap();
-    assert_eq!(part.argv[0].text, "probe");
-    assert_eq!(
-        part.assigns
-            .iter()
-            .map(|a| (a.text.as_str(), a.ordinal))
-            .collect::<Vec<_>>(),
-        [("A=outer", 1), ("A=inner", 2), ("B=2", 3)]
+fn assignment_and_redirect_obligations_reach_nested_shells_in_order() {
+    let graph = extract(
+        "A=outer bash -c 'B=inner nohup bash /opt/tools/service-cli.sh list-items 123 >/inner' >/outer",
     );
-    assert_eq!(part.redirects.len(), 1);
-    assert_eq!(part.redirects[0].target, "/outer");
+    let inner_bash = &graph.parts[2];
+    let child = &graph.parts[3];
 
-    let graph = extract("A=outer bash -c 'B=inner probe >/inner' >/outer");
-    let part = graph.parts.last().unwrap();
+    assert_eq!(inner_bash.argv[0].text, "bash");
+    assert_eq!(inner_bash.state, EvidenceState::Opaque("opaque-expansion"));
+    assert_eq!(child.argv[0].text, SCRIPT);
     assert_eq!(
-        part.assigns
+        child
+            .assigns
             .iter()
-            .map(|a| (a.text.as_str(), a.ordinal))
+            .map(|arg| (arg.text.as_str(), arg.ordinal))
             .collect::<Vec<_>>(),
         [("A=outer", 1), ("B=inner", 2)]
     );
     assert_eq!(
-        part.redirects
+        child
+            .redirects
             .iter()
-            .map(|r| (r.target.as_str(), r.ordinal))
+            .map(|arg| (arg.target.as_str(), arg.ordinal))
             .collect::<Vec<_>>(),
         [("/outer", 1), ("/inner", 2)]
     );
 }
 
-#[test]
-fn wrapper_redirects_cannot_inherit_clean_command_permission() {
-    for raw in [
-        "bash -c 'probe' >/tmp/output",
-        "env bash -c 'probe' >/tmp/output",
-        "nohup probe >/tmp/output",
-        "nice -n 1 probe >/tmp/output",
-        "timeout 5 probe >/tmp/output",
-        "bash /approved/task.sh safe >/tmp/output",
-        "bash -c 'probe; probe' >/tmp/output",
-    ] {
-        assert_eq!(verdict(&policy(), raw)["verdict"], "ask", "{raw}");
-    }
-}
-
-#[test]
-fn restrictive_children_survive_opaque_startup_context() {
-    for raw in [
-        "BASH_ENV=/tmp/inject.sh bash -c 'blocked'",
-        "env A=1 BASH_ENV=/tmp/inject.sh bash -c 'blocked'",
-        "bash -c 'blocked' ignored",
-    ] {
-        assert_eq!(verdict(&policy(), raw)["verdict"], "deny", "{raw}");
-    }
-}
-
-#[test]
-fn script_child_is_not_reinterpreted_as_an_interpreter() {
-    let graph = extract("bash /approved/bash -c probe");
-    let child = graph.parts.last().unwrap();
-    assert_eq!(graph.parts.len(), 2);
-    assert_eq!(child.argv[0].text, "/approved/bash");
-    assert_eq!(child.argv[1].text, "-c");
-    assert_eq!(child.argv[2].text, "probe");
-}
-
-#[test]
-fn script_depth_and_evidence_limits_remain_fail_closed() {
-    let mut config = policy();
-    config["limits"] = json!({"evidenceItems": 1});
-    assert_eq!(
-        verdict(&config, "bash /approved/task.sh safe")["verdict"],
-        "ask"
-    );
-    let raw = format!("{}bash /approved/task.sh safe", "nohup ".repeat(33));
-    assert_eq!(verdict(&policy(), &raw)["verdict"], "ask");
-}
-
-#[test]
-fn assignment_only_segments_cannot_disappear_before_bash() {
-    for raw in [
-        "BASH_ENV=/tmp/inject.sh; bash -c 'probe'",
-        "BASH_ENV=/tmp/inject.sh; bash /approved/task.sh safe",
-        "bash -c 'BASH_ENV=/tmp/inject.sh; probe'",
-    ] {
-        assert_eq!(verdict(&policy(), raw)["verdict"], "ask", "{raw}");
-    }
-}
-
-#[test]
-fn script_arguments_and_quoted_empty_words_keep_their_positions() {
-    let mut config = policy();
-    config["profiles"][1]["rules"][0]["match"]["arguments"] = json!({"exact": ["-c", "probe"]});
-    assert_eq!(
-        verdict(&config, "bash /approved/task.sh -- -c probe")["verdict"],
-        "allow"
-    );
-    config["profiles"][1]["rules"][0]["match"]["arguments"] = json!({"exact": ["", "safe"]});
-    for raw in [
-        "bash /approved/task.sh '' safe",
-        "bash /approved/task.sh \"\" safe",
-    ] {
-        assert_eq!(verdict(&config, raw)["verdict"], "allow", "{raw}");
-    }
-    assert_eq!(
-        verdict(&config, "bash /approved/task.sh safe")["verdict"],
-        "ask"
-    );
-    let graph = extract("bash /approved/task.sh ''#literal '2'>/output");
-    let child = graph.parts.last().unwrap();
-    assert_eq!(child.argv[1].text, "#literal");
-    assert_eq!(child.argv[2].text, "2");
-    assert_eq!(child.redirects[0].source_fd, None);
-}
-
-#[test]
-fn multi_command_letter_keeps_startup_ask_and_child_deny() {
-    let config = load_str(&policy().to_string()).unwrap();
-    let mut input = letter("probe");
-    input["commands"] = json!([
-        {"index": 0, "raw": "probe", "cwd": "/repo"},
-        {"index": 1, "raw": "BASH_ENV=/tmp/inject.sh bash -c 'probe'", "cwd": "/repo"}
-    ]);
-    let parsed = Letter::from_bytes(input.to_string().as_bytes()).unwrap();
-    let output = serde_json::to_value(evaluate(&config, &parsed)).unwrap();
-    assert_eq!(output["verdict"], "ask");
-    assert_eq!(output["commands"][0]["verdict"], "allow");
-    assert_eq!(output["commands"][1]["verdict"], "ask");
-    input["commands"].as_array_mut().unwrap().push(json!({
-        "index": 2, "raw": "BASH_ENV=/tmp/inject.sh bash -c 'blocked'", "cwd": "/repo"
-    }));
-    let parsed = Letter::from_bytes(input.to_string().as_bytes()).unwrap();
-    let output = serde_json::to_value(evaluate(&config, &parsed)).unwrap();
-    assert_eq!(output["verdict"], "deny");
-    assert_eq!(output["commands"][2]["verdict"], "deny");
-}
-
-#[test]
-fn escaped_digits_are_script_arguments_not_redirect_fd_prefixes() {
-    let mut config = policy();
-    config["redirectPolicies"]["none"] = json!({
+fn report_redirects() -> Value {
+    json!({
         "redirects": {"all": [
             {"sourceFd": "default", "operator": ">", "occurrence": "all", "target": {"kind": "literalPath"}},
             {"sourceFd": 2, "operator": ">", "occurrence": "all", "target": {"kind": "literalPath"}}
         ]},
         "paths": {"all": [
-            {"coordinate": {"redirect": {"operator": ">", "sourceFd": "default", "occurrence": "all"}}, "within": "/tmp/reports"},
-            {"coordinate": {"redirect": {"operator": ">", "sourceFd": 2, "occurrence": "all"}}, "within": "/tmp/reports"}
+            {"coordinate": {"redirect": {"operator": ">", "sourceFd": "default", "occurrence": "all"}}, "within": "/reports"},
+            {"coordinate": {"redirect": {"operator": ">", "sourceFd": 2, "occurrence": "all"}}, "within": "/reports"}
         ]}
-    });
-    assert_eq!(
-        verdict(&config, "bash /approved/task.sh safe >/tmp/reports/out")["verdict"],
-        "allow"
+    })
+}
+
+#[test]
+fn script_and_bash_each_require_redirect_coverage() {
+    let raw = format!("{INVOCATION} >/reports/out");
+    let mut config = policy();
+    config["redirectPolicies"]["reports"] = report_redirects();
+
+    outcome(&config, &raw, "ask");
+    for covered in [0, 1] {
+        let mut partial = config.clone();
+        partial["profiles"][covered]["redirectPolicy"] =
+            json!({"mode": "replace", "policies": ["reports"]});
+        outcome(&partial, &raw, "ask");
+    }
+    config["defaults"]["redirectPolicy"] = json!("reports");
+    outcome(&config, &raw, "allow");
+}
+
+#[test]
+fn unsupported_interpreter_options_ask_even_with_explicit_option_coverage() {
+    let mut config = policy();
+    config["profiles"][0]["options"]["startup"] = json!({"aliases": ["--rcfile"], "arity": 1});
+    config["profiles"][0]["rules"][1]["match"]["options"] = json!({"allowed": [
+        {"option": "startup", "required": false, "repeatable": false,
+         "values": {"each": {"oneOf": ["/startup"]}}}
+    ]});
+    outcome(&config, INVOCATION, "allow");
+
+    let result = outcome(
+        &config,
+        "bash --rcfile /startup /opt/tools/service-cli.sh list-items 123",
+        "ask",
     );
+    assert_eq!(result["facts"]["evidence"], "opaque");
     for raw in [
-        r"bash /approved/task.sh safe \2>/tmp/reports/out",
-        "bash /approved/task.sh safe '2'>/tmp/reports/out",
-        "bash /approved/task.sh safe \"2\">/tmp/reports/out",
+        "bash -- -c probe",
+        "bash -l -c probe",
+        "bash -lc probe",
+        "bash -c",
+        "bash -c probe extra",
     ] {
-        assert_eq!(verdict(&config, raw)["verdict"], "ask", "{raw}");
-        let graph = extract(raw);
-        let child = graph.parts.last().unwrap();
-        assert_eq!(child.argv[2].text, "2");
-        assert_eq!(child.redirects[0].source_fd, None);
+        outcome(&config, raw, "ask");
     }
 }
 
 #[test]
-fn real_checker_rejects_startup_injection_and_checks_script_arguments() {
+fn restrictive_parts_dominate_opaque_parents_and_allowed_chain_siblings() {
+    let config = policy();
+
+    for (raw, rule) in [
+        ("BASH_ENV=/startup bash -c 'blocked'", "deny-blocked"),
+        ("env BASH_ENV=/startup bash -c 'blocked'", "deny-blocked"),
+        (
+            "env BASH_ENV=\"$STARTUP\" bash -c 'blocked'",
+            "deny-blocked",
+        ),
+        ("bash -c 'blocked' extra", "deny-blocked"),
+        (
+            "bash /opt/tools/service-cli.sh list-items $(blocked)",
+            "deny-blocked",
+        ),
+        (
+            "bash /opt/tools/service-cli.sh list-items 123 >$(blocked)",
+            "deny-blocked",
+        ),
+        (
+            "bash /opt/tools/service-cli.sh list-items 123 # comment\nblocked",
+            "deny-blocked",
+        ),
+        (
+            "bash /opt/tools/service-cli.sh list-items 123 | blocked",
+            "deny-blocked",
+        ),
+        (
+            "bash /opt/tools/service-cli.sh list-items 123 & blocked",
+            "deny-blocked",
+        ),
+        (
+            "BASH_ENV=/startup bash /opt/tools/service-cli.sh delete-items 123",
+            "deny-mutation",
+        ),
+    ] {
+        let result = outcome(&config, raw, "deny");
+        assert_eq!(result["ruleId"], rule, "{raw}: {result}");
+    }
+}
+
+#[test]
+fn assignment_only_segments_keep_a_default_ask() {
+    let config = policy();
+
+    for raw in [
+        "BASH_ENV=/startup; bash -c 'probe'",
+        "BASH_ENV=/startup; bash /opt/tools/service-cli.sh list-items 123",
+    ] {
+        let result = outcome(&config, raw, "ask");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+    }
+}
+
+#[test]
+fn script_parent_and_child_count_against_depth_and_item_limits() {
+    let mut config = policy();
+    let mut nohup = wrapper(
+        "nohup",
+        "nohup",
+        json!({"prefix": [], "remainder": {"each": {"any": true}}}),
+        "bash",
+    );
+    nohup["rules"][0]["match"]["nestedParts"]["all"] = json!([nested("bash"), nested("nohup")]);
+    config["profiles"].as_array_mut().unwrap().push(nohup);
+
+    outcome(
+        &config,
+        &format!("{}{INVOCATION}", "nohup ".repeat(31)),
+        "allow",
+    );
+    let result = outcome(
+        &config,
+        &format!("{}{INVOCATION}", "nohup ".repeat(32)),
+        "ask",
+    );
+    assert_eq!(result["facts"]["evidence"], "invalid");
+    assert!(
+        result["facts"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("evidence-limit"))
+    );
+
+    config["limits"] = json!({"evidenceItems": 2});
+    outcome(&config, INVOCATION, "allow");
+    config["limits"]["evidenceItems"] = json!(1);
+    let result = outcome(&config, INVOCATION, "ask");
+    assert_eq!(result["facts"]["evidence"], "invalid");
+    assert!(
+        result["facts"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("evidence-limit"))
+    );
+}
+
+#[test]
+fn a_multi_command_letter_aggregates_script_allow_startup_ask_and_child_deny() {
+    let config = policy();
+    let mut input = letter(INVOCATION);
+    input["commands"] = json!([
+        {"index": 0, "raw": INVOCATION, "cwd": "/repo"},
+        {"index": 1, "raw": "BASH_ENV=/startup bash -c 'probe'", "cwd": "/repo"},
+        {"index": 2, "raw": "BASH_ENV=/startup bash -c 'blocked'", "cwd": "/repo"}
+    ]);
+
+    let result = evaluate_letter(&config, &input, 3);
+
+    assert_eq!(result["verdict"], "deny");
+    let decisions: Vec<_> = result["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| command["verdict"].as_str().unwrap())
+        .collect();
+    assert_eq!(decisions, ["allow", "ask", "deny"]);
+}
+
+#[test]
+fn real_checker_cli_returns_allow_ask_and_deny_for_script_letters() {
     struct ConfigFile(std::path::PathBuf);
     impl Drop for ConfigFile {
         fn drop(&mut self) {
-            std::fs::remove_file(&self.0).unwrap();
+            let _ = std::fs::remove_file(&self.0);
         }
     }
     let path = std::env::temp_dir().join(format!("sw-bash-execution-{}.json", std::process::id()));
@@ -352,14 +575,22 @@ fn real_checker_rejects_startup_injection_and_checks_script_arguments() {
     let config = ConfigFile(path);
     file.write_all(policy().to_string().as_bytes()).unwrap();
     drop(file);
+
     for (raw, expected) in [
         ("bash -c 'probe'", "allow"),
-        ("BASH_ENV=/tmp/inject.sh bash -c 'probe'", "ask"),
-        ("env BASH_ENV=/tmp/inject.sh bash -c 'probe'", "ask"),
-        ("bash /approved/task.sh safe", "allow"),
-        ("bash /approved/task.sh unsafe", "ask"),
-        ("bash /untrusted/task.sh -c probe", "ask"),
-        ("BASH_ENV=/tmp/inject.sh bash -c 'blocked'", "deny"),
+        (INVOCATION, "allow"),
+        (
+            "probe && bash /opt/tools/service-cli.sh list-items 123",
+            "allow",
+        ),
+        ("bash /opt/tools/service-cli.sh list-items 456", "ask"),
+        ("bash /opt/tools/service-cli.sh -- list-items 123", "ask"),
+        ("BASH_ENV=/startup bash -c 'probe'", "ask"),
+        ("env BASH_ENV=/startup bash -c 'probe'", "ask"),
+        (
+            "bash /opt/tools/service-cli.sh list-items 123 # comment\nblocked",
+            "deny",
+        ),
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_shell-warden"))
             .arg("--config")
@@ -377,9 +608,14 @@ fn real_checker_rejects_startup_injection_and_checks_script_arguments() {
             .write_all(letter(raw).to_string().as_bytes())
             .unwrap();
         let output = child.wait_with_output().unwrap();
+
         assert_eq!(output.status.code(), Some(0), "{raw}: {output:?}");
         assert!(output.stderr.is_empty(), "{raw}: {output:?}");
-        let verdict: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(verdict["result"]["verdict"], expected, "{raw}: {verdict}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result["protocol"], "shell-warden.verdict.v3",
+            "{raw}: {result}"
+        );
+        assert_eq!(result["result"]["verdict"], expected, "{raw}: {result}");
     }
 }

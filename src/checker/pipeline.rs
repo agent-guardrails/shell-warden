@@ -1,4 +1,5 @@
-// Decision pipeline v2 (design/shell-warden-config-v2.md §Lattice reduction
+// Decision pipeline v3 (spec/shell-warden/12-contextual-parameters.md plus
+// design/shell-warden-config-v2.md §Lattice reduction
 // and fallback hints + §Action-sensitive matching and emitted votes):
 //
 //   raw shell text
@@ -12,7 +13,7 @@
 //
 // Monotonic: every matching rule is evaluated and emits its vote; there is no
 // numeric priority, no first/last match, no refinement phase, and no
-// configuration-order meaning. Adding a matching allow never lowers a result.
+// configuration-order meaning. Allow never overrides a restrictive vote/floor.
 // No emitted vote yields ask. Messages never decide a verdict: at the
 // winning action the message comes from the lexicographically smallest rule
 // ID; fallback hints fire only on the bare default ask.
@@ -27,9 +28,10 @@ use super::grammar::{
 use super::letter::{Command, Letter};
 use super::matcher::{
     NestedResult, OptionOccurrenceView, PartFacts, PathCoordinateObs, PathSourceTag, allow_covers,
-    predicate_holds,
+    predicate_holds, predicate_result,
 };
 use super::options::{ParsedOptions, parse_options};
+use super::predicate::Predicate;
 use super::verdict::{
     CommandVerdict, Diagnostics, EvidenceClass, FullDiagnostics, RejectedAllow,
     TruncatedDiagnostics, Verdict, is_invalid_cause, select_truncated_reasons, sorted_unique,
@@ -100,6 +102,7 @@ struct CmdDiag {
     qualified: Vec<String>,
     rejected: Vec<(String, Vec<String>)>,
     votes: Vec<String>,
+    uncertain: Vec<super::verdict::UncertainPredicate>,
 }
 
 pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict, Option<String>) {
@@ -122,9 +125,6 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
     // analyzer facts (only for parts selecting a profile with an analyzer)
     if !graph.overflow {
         for (part, pi) in graph.parts.iter_mut().zip(selections.iter()) {
-            if graph.collapsed.contains(&part.id) {
-                continue;
-            }
             let Some(pi) = *pi else { continue };
             let prof = &config.profiles()[pi];
             let Some(analyzer) = prof.analyzer else {
@@ -137,8 +137,24 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
                 .unwrap_or_default();
             // the executable head is evidence of profile selection, not a
             // positional argument: rules match arguments after it
-            let pos: Vec<ArgToken> = part.argv.clone();
-            let parsed = parse_options(argv_for_options(&pos), &prof.options);
+            let mut parsed = parse_part_options(part, prof);
+            if analyzer == AnalyzerId::ExportV1 {
+                // Extracted declaration assignments precede the remaining
+                // operands. Merge their known destinations before the analyzer
+                // numbers facts; diagnostic spans must not decide source order.
+                let destinations =
+                    part.assigns
+                        .iter()
+                        .filter(|a| !a.prefix)
+                        .map(|assign| ArgToken {
+                            text: assign.name.clone(),
+                            parameter: None,
+                            inline_parameter: None,
+                            resolvable: true,
+                            span: assign.span,
+                        });
+                parsed.positionals.splice(..0, destinations);
+            }
             let canonical = occurred_canonicals(&parsed);
             part.facts =
                 super::analyzers::analyze(analyzer, &head, &parsed.positionals, &canonical);
@@ -153,8 +169,8 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
     if graph.overflow {
         // evidence-items cap: no rule runs, no allow ever wins; everything
         // reduces to ask on non-complete evidence (fail-closed)
-        for i in 0..graph.parts.len() {
-            if dead_part(&graph.parts[i]) || graph.collapsed.contains(&i) {
+        for (i, part) in graph.parts.iter().enumerate() {
+            if dead_part(part) {
                 continue;
             }
             reduced.insert(
@@ -167,10 +183,7 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
             outcomes.push((i, PartOutcome::default_ask()));
         }
     } else {
-        for (part, pi) in graph.parts.iter().zip(selections.iter()) {
-            if graph.collapsed.contains(&part.id) {
-                continue;
-            }
+        for pi in &selections {
             if let Some(pi) = *pi {
                 diag.selected_profiles
                     .push(config.profiles()[pi].id.clone());
@@ -178,7 +191,7 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
         }
         for i in (0..graph.parts.len()).rev() {
             let part = &graph.parts[i];
-            if dead_part(part) || graph.collapsed.contains(&i) {
+            if dead_part(part) {
                 continue;
             }
             let Some(pi) = selections[i] else {
@@ -190,10 +203,57 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
                 continue;
             };
             let prof = &config.profiles()[pi];
-            let pos: Vec<ArgToken> = part.argv.clone();
-            let parsed = parse_options(argv_for_options(&pos), &prof.options);
-            let state = if parsed.invalid_reasons.is_empty() {
+            let parsed = parse_part_options(part, prof);
+            let unsupported_option_value = parsed.occurrences.iter().any(|o| {
+                o.values
+                    .iter()
+                    .any(|v| !v.resolvable && v.parameter.is_none())
+            });
+            // An inline candidate has a supported role only when consumed
+            // as its own declared option, never as a positional after `--`.
+            let unsupported_argument = parsed
+                .positionals
+                .iter()
+                .any(|a| !a.resolvable && a.parameter.is_none());
+            // A name grant cannot establish the safety of sed program or
+            // program-file options; their analyzer requires literal values.
+            let dynamic_sed_program = prof.analyzer == Some(AnalyzerId::SedV1)
+                && parsed.occurrences.iter().any(|o| {
+                    matches!(o.canonical.as_str(), "expression" | "file")
+                        && o.values.iter().any(|v| !v.resolvable)
+                });
+            let dynamic_declaration_destination = prof.analyzer == Some(AnalyzerId::ExportV1)
+                && parsed.positionals.iter().any(|a| !a.resolvable);
+            let sed_program = prof.analyzer == Some(AnalyzerId::SedV1)
+                && !parsed
+                    .occurrences
+                    .iter()
+                    .any(|o| matches!(o.canonical.as_str(), "expression" | "file"))
+                && parsed.positionals.first().is_some_and(|a| !a.resolvable);
+            let unmodeled_sed_operand = graph.parts[i]
+                .argv
+                .first()
+                .is_some_and(|head| super::executable::basename(&head.text) == Some("sed"))
+                && prof.analyzer != Some(AnalyzerId::SedV1)
+                && (parsed.positionals.iter().any(|a| !a.resolvable)
+                    || parsed
+                        .occurrences
+                        .iter()
+                        .any(|o| o.values.iter().any(|v| !v.resolvable)));
+            let state = if matches!(part.state, EvidenceState::Invalid(_)) {
                 part.state
+            } else if parsed.invalid_reasons.is_empty() {
+                if unsupported_option_value
+                    || unsupported_argument
+                    || dynamic_sed_program
+                    || dynamic_declaration_destination
+                    || sed_program
+                    || unmodeled_sed_operand
+                {
+                    EvidenceState::Opaque(reason::OPAQUE_EXPANSION)
+                } else {
+                    part.state
+                }
             } else {
                 EvidenceState::Invalid(parsed.invalid_reasons[0])
             };
@@ -254,7 +314,7 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
     // opaque → opaque/raw, invalid → invalid/raw. Invalid dominates opaque,
     // which dominates complete (08 §8.6). A graph with no participating part
     // but recorded graph reasons (e.g. the empty-command cause) is invalid.
-    let participating = |i: usize| !graph.collapsed.contains(&i) && !dead_part(&graph.parts[i]);
+    let participating = |i: usize| !dead_part(&graph.parts[i]);
     let has_invalid = graph.overflow
         || graph
             .parts
@@ -275,10 +335,17 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
         .iter()
         .enumerate()
         .any(|(i, p)| participating(i) && matches!(p.state, EvidenceState::Opaque(_)));
+    let has_parameter = graph
+        .parts
+        .iter()
+        .enumerate()
+        .any(|(i, p)| participating(i) && matches!(p.state, EvidenceState::Parameter));
     let evidence = if has_invalid {
         EvidenceClass::Invalid
     } else if has_opaque {
         EvidenceClass::Opaque
+    } else if has_parameter {
+        EvidenceClass::Parameter
     } else {
         EvidenceClass::Complete
     };
@@ -310,6 +377,7 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
         }
         let code = match part.state {
             EvidenceState::Complete => "complete",
+            EvidenceState::Parameter => "parameter-expansion",
             EvidenceState::Opaque(_) => "opaque-expansion",
             EvidenceState::Invalid(code) => code,
         };
@@ -349,6 +417,13 @@ fn evaluate_part_rules(
     let positionals: Vec<ArgToken> = parsed.positionals.clone();
     let path_coords = path_coordinates(prof, parsed, part, state);
     let ctx = PartFacts {
+        option_parameters: parsed
+            .occurrences
+            .iter()
+            .flat_map(|o| &o.values)
+            .filter_map(|v| v.parameter.as_ref())
+            .collect(),
+        parameter_boundary: parsed.dashdash.is_some() && !parsed.unbounded_parameter,
         part,
         profile_id: Some(prof.id.as_str()),
         positionals: &positionals,
@@ -361,21 +436,47 @@ fn evaluate_part_rules(
 
     // every matching rule is evaluated and emits its vote (monotonicity)
     let mut votes: Vec<(&Rule, VerdictKind)> = Vec::new();
+    let mut uncertain = false;
     for rule in &prof.rules {
         match rule.action {
-            VerdictKind::Ask | VerdictKind::Deny => {
-                if predicate_holds(&rule.r#match, &ctx) {
+            VerdictKind::Ask | VerdictKind::Deny => match predicate_result(&rule.r#match, &ctx) {
+                Predicate::Match => {
                     push_unique(&mut diag.matched, rule.id.clone());
                     diag.votes
                         .push(format!("{}:{}", vote_word(rule.action), rule.id));
                     votes.push((rule, rule.action));
                 }
-            }
+                Predicate::NoMatch => {}
+                Predicate::Unknown(coordinates) => {
+                    uncertain = true;
+                    push_unique(&mut diag.reasons, "predicate-unknown".into());
+                    diag.uncertain.push(super::verdict::UncertainPredicate {
+                        rule_id: rule.id.clone(),
+                        predicates: coordinates
+                            .into_iter()
+                            .map(|p| format!("/parts/{}/match{p}", part.id))
+                            .collect(),
+                    });
+                }
+            },
             VerdictKind::Allow => {
+                if rule
+                    .r#match
+                    .classification
+                    .is_some_and(|c| c != super::matcher::state_class(state))
+                {
+                    continue;
+                }
                 push_unique(&mut diag.matched, rule.id.clone());
                 let effective =
                     effective_redirect(config, Some(prof), rule.redirect_policy.as_ref());
-                match allow_covers(&rule.r#match, &ctx, &effective, cwd) {
+                match allow_covers(
+                    &rule.r#match,
+                    &ctx,
+                    &effective,
+                    cwd,
+                    rule.expansions.as_ref(),
+                ) {
                     Ok(()) => {
                         push_unique(&mut diag.qualified, rule.id.clone());
                         diag.votes
@@ -383,6 +484,9 @@ fn evaluate_part_rules(
                         votes.push((rule, rule.action));
                     }
                     Err(codes) => {
+                        for code in &codes {
+                            push_unique(&mut diag.reasons, code.stable_code().to_string());
+                        }
                         diag.rejected.push((
                             rule.id.clone(),
                             codes.iter().map(|c| c.stable_code().to_string()).collect(),
@@ -399,6 +503,11 @@ fn evaluate_part_rules(
         .map(|(_, a)| *a)
         .max_by_key(|a| a.rank())
         .unwrap_or(VerdictKind::Ask);
+    let winning = if uncertain && winning == VerdictKind::Allow {
+        VerdictKind::Ask
+    } else {
+        winning
+    };
     if let Some(rule) = votes
         .iter()
         .filter(|(_, a)| *a == winning)
@@ -410,6 +519,9 @@ fn evaluate_part_rules(
             rule_id: Some(rule.id.clone()),
             message: rule.message.clone(),
         };
+    }
+    if uncertain {
+        return PartOutcome::default_ask();
     }
 
     // no vote: default ask with fallback hints (lexico-smallest matching id)
@@ -455,11 +567,7 @@ fn canonical_view(
             .or_default()
             .push(OptionOccurrenceView {
                 ordinal: occ.ordinal,
-                values: occ
-                    .values
-                    .iter()
-                    .map(|v| (v.text.clone(), v.resolvable))
-                    .collect(),
+                values: occ.values.clone(),
             });
     }
     map
@@ -475,40 +583,20 @@ fn path_coordinates(
     _state: EvidenceState,
 ) -> Vec<PathCoordinateObs> {
     let mut out: Vec<PathCoordinateObs> = Vec::new();
-    let push =
-        |tag: PathSourceTag, path: String, resolvable: bool, out: &mut Vec<PathCoordinateObs>| {
-            let obs = PathCoordinateObs {
-                source: tag,
-                path,
-                resolvable,
-            };
-            if !out.contains(&obs) {
-                out.push(obs);
-            }
-        };
+    let push = |tag: PathSourceTag, value: ArgToken, out: &mut Vec<PathCoordinateObs>| {
+        let obs = PathCoordinateObs { source: tag, value };
+        if !out.contains(&obs) {
+            out.push(obs);
+        }
+    };
     for sel in &prof.path_sources {
         if let Some(pc) = &sel.argument {
-            // `{index}` selects that one positional; `{index, remainder: true}`
-            // selects the positionals from the index onwards (inclusive).
-            let (start, remainder) = (pc.index, pc.remainder);
-            let positionals: Vec<(u32, &ArgToken)> = if remainder {
-                parsed
-                    .positionals
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k as u32 >= start)
-                    .map(|(k, t)| (k as u32, t))
-                    .collect()
-            } else if (start as usize) < parsed.positionals.len() {
-                vec![(start, &parsed.positionals[start as usize])]
-            } else {
-                Vec::new()
-            };
-            for (k, tok) in positionals {
+            for (index, tok) in pc.select(&parsed.positionals) {
                 push(
-                    PathSourceTag::Argument { index: k },
-                    tok.text.clone(),
-                    tok.resolvable,
+                    PathSourceTag::Argument {
+                        index: index as u32,
+                    },
+                    tok.clone(),
                     &mut out,
                 );
             }
@@ -534,8 +622,7 @@ fn path_coordinates(
                             occurrence: occ.ordinal,
                             value_ordinal: k as u32 + 1,
                         },
-                        v.text.clone(),
-                        v.resolvable,
+                        v.clone(),
                         &mut out,
                     );
                 }
@@ -558,8 +645,13 @@ fn path_coordinates(
                     PathSourceTag::Environment {
                         occurrence: k as u32 + 1,
                     },
-                    value,
-                    a.resolvable,
+                    ArgToken {
+                        text: value,
+                        parameter: a.parameter.clone(),
+                        inline_parameter: None,
+                        resolvable: a.resolvable,
+                        span: a.span,
+                    },
                     &mut out,
                 );
             }
@@ -580,8 +672,13 @@ fn path_coordinates(
                         name: f.fact_name.clone(),
                         occurrence: f.occurrence,
                     },
-                    f.value.clone(),
-                    !f.value.is_empty() && !f.value.contains('\u{fffd}'),
+                    ArgToken {
+                        text: f.value.clone(),
+                        parameter: None,
+                        inline_parameter: None,
+                        resolvable: !f.value.is_empty() && !f.value.contains('\u{fffd}'),
+                        span: (0, 0),
+                    },
                     &mut out,
                 );
             }
@@ -602,10 +699,17 @@ fn occurred_canonicals(parsed: &ParsedOptions) -> Vec<String> {
 
 // ── Graph helpers ───────────────────────────────────────────────────────────
 
-/// Option parsing starts after the executable head token. Empty argv keeps
-/// the (empty) whole list.
-fn argv_for_options(argv: &[ArgToken]) -> &[ArgToken] {
-    if argv.is_empty() { argv } else { &argv[1..] }
+fn parse_part_options(part: &Part, profile: &Profile) -> ParsedOptions {
+    if let Some(script_index) = part.bash_script_index {
+        // Extraction recognized either a bare script operand or a single
+        // preceding `--`. Every word starting at the script is positional
+        // for Bash; only the child interprets options intended for the script.
+        return ParsedOptions {
+            positionals: part.argv[script_index..].to_vec(),
+            ..ParsedOptions::default()
+        };
+    }
+    parse_options(part.argv.get(1..).unwrap_or_default(), &profile.options)
 }
 
 fn select_profile_index(config: &Config, part: &Part) -> Option<usize> {
@@ -640,7 +744,7 @@ fn relabel_xargs_children(config: &Config, graph: &mut CommandGraph) {
         if part
             .argv
             .first()
-            .map(|t| t.text.as_str() == "xargs" && t.resolvable)
+            .map(|t| t.resolvable && super::executable::basename(&t.text) == Some("xargs"))
             .unwrap_or(false)
         {
             targets.push(i);
@@ -669,7 +773,7 @@ fn nested_results(
         .parts
         .iter()
         .filter(|c| c.parent == Some(i))
-        .filter(|c| !dead_part(c) && !graph.collapsed.contains(&c.id))
+        .filter(|c| !dead_part(c))
         .map(|c| {
             let profile_id = selections
                 .get(c.id)
@@ -827,7 +931,23 @@ fn build_facts(config: &Config, diag: &CmdDiag, evidence: EvidenceClass) -> Diag
     }
     let reasons = sorted_unique(&reasons);
     let full = FullDiagnostics {
-        evidence: evidence.as_str(),
+        uncertain: {
+            let mut grouped = std::collections::BTreeMap::<String, Vec<String>>::new();
+            for entry in &diag.uncertain {
+                grouped
+                    .entry(entry.rule_id.clone())
+                    .or_default()
+                    .extend(entry.predicates.clone());
+            }
+            grouped
+                .into_iter()
+                .map(|(rule_id, predicates)| super::verdict::UncertainPredicate {
+                    rule_id,
+                    predicates: sorted_unique(&predicates),
+                })
+                .collect()
+        },
+        evidence: evidence.as_str().to_string(),
         reasons: reasons.clone(),
         selected_profiles: diag.selected_profiles.clone(),
         matched: sorted_unique(&diag.matched),
@@ -844,10 +964,10 @@ fn build_facts(config: &Config, diag: &CmdDiag, evidence: EvidenceClass) -> Diag
         return Diagnostics::Full(full);
     }
     Diagnostics::Truncated(TruncatedDiagnostics {
-        evidence: evidence.as_str(),
+        evidence: evidence.as_str().to_string(),
         reasons: select_truncated_reasons(evidence, &reasons)
             .unwrap_or_else(|_| reasons.into_iter().take(8).collect()),
-        diagnostics: super::verdict::TRUNCATED_MARKER,
+        diagnostics: super::verdict::TRUNCATED_MARKER.to_string(),
     })
 }
 

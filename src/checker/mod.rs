@@ -1,11 +1,15 @@
 pub mod analyzers;
 pub mod config;
 pub mod evidence;
+pub mod executable;
 pub mod grammar;
 pub mod letter;
 pub mod matcher;
 pub mod options;
+pub mod parameter;
 pub mod parse;
 pub mod pipeline;
+pub mod predicate;
 pub mod split;
+pub mod value;
 pub mod verdict;

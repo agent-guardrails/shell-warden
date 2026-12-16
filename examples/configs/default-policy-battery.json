@@ -1,0 +1,62 @@
+{
+  "cases": [
+    {
+      "raw": "git status",
+      "expect": "allow"
+    },
+    {
+      "raw": "git log --oneline",
+      "expect": "allow"
+    },
+    {
+      "raw": "git push --dry-run origin main",
+      "expect": "deny"
+    },
+    {
+      "raw": "git push --dry-run origin topic",
+      "expect": "allow"
+    },
+    {
+      "raw": "git push --force origin topic",
+      "expect": "deny"
+    },
+    {
+      "raw": "git push --delete origin topic",
+      "expect": "deny"
+    },
+    {
+      "raw": "node --version",
+      "expect": "allow"
+    },
+    {
+      "raw": "node --version extra",
+      "expect": "ask"
+    },
+    {
+      "raw": "node -e \"console.log(1)\"",
+      "expect": "ask"
+    },
+    {
+      "raw": "rm /etc/hosts",
+      "expect": "deny"
+    },
+    {
+      "raw": "rm -rf /tmp/x",
+      "expect": "allow"
+    },
+    {
+      "raw": "git status >> /var/tmp/git-reports/x",
+      "expect": "allow"
+    },
+    {
+      "raw": "mktemp -p \"$TMPDIR\" task.XXXXXX",
+      "expect": "ask",
+      "$comment": "Bounded profiles require explicit opt-in."
+    },
+    {
+      "raw": "example-tool --config \"$HOME/.config/example-tool/config-a.yaml\" inspect",
+      "expect": "ask",
+      "$comment": "Bounded profiles require explicit opt-in."
+    }
+  ]
+}

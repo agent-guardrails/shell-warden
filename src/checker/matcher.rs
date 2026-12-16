@@ -20,6 +20,7 @@ use super::grammar::{
     OptionValueCoverage, PathCoordinateSelector, PathPolicy, PathSelector, RedirectTest,
     RemainderPolicy, StringValueSelector, TokenSelector, VerdictKind,
 };
+use super::value::{PathMode, ValueRef};
 
 // ── Raw-text glob (07 §7.5, OpenCode-compatible) ─────────────────────────────
 // `*` = zero+ chars incl. spaces; `?` = one char; trailing `" *"` also matches
@@ -80,8 +81,7 @@ fn glob_inner(
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathCoordinateObs {
     pub source: PathSourceTag,
-    pub path: String,
-    pub resolvable: bool,
+    pub value: ArgToken,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,11 +121,14 @@ pub struct NestedResult {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OptionOccurrenceView {
     pub ordinal: u32,
-    pub values: Vec<(String, bool)>, // (decoded text, resolvable)
+    pub values: Vec<ArgToken>,
 }
 
 /// Everything a predicate or coverage check may consult about one part.
 pub struct PartFacts<'a> {
+    /// Parameters in values actually consumed by the selected option grammar.
+    pub option_parameters: Vec<&'a super::parameter::ParameterWord>,
+    pub parameter_boundary: bool,
     pub part: &'a Part,
     pub profile_id: Option<&'a str>,
     /// Positional arguments after option parsing.
@@ -143,24 +146,7 @@ pub struct PartFacts<'a> {
 // ── Lexical path comparison (design §Lexical path policy) ───────────────────
 
 pub fn lexical_components(path: &str, cwd: &str) -> Vec<String> {
-    let joined = if path.starts_with('/') {
-        path.to_string()
-    } else if cwd.is_empty() {
-        format!("/{path}")
-    } else {
-        format!("{cwd}/{path}")
-    };
-    let mut out: Vec<String> = Vec::new();
-    for comp in joined.split('/') {
-        match comp {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            other => out.push(other.to_string()),
-        }
-    }
-    out
+    super::value::literal_components(path, cwd)
 }
 
 /// `/work/repo2` is NOT within `/work/repo` (component-wise).
@@ -171,19 +157,36 @@ pub fn path_within(path: &str, root: &str, cwd: &str) -> bool {
 }
 
 pub fn path_matches_policy(text_path: &str, policy: &PathPolicy, cwd: &str) -> bool {
-    if let Some(exact) = &policy.exact {
-        // the recorded path text is compared in its normalized form
-        // (cwd join + `.`/`..` resolution + trailing-slash neutrality),
-        // matching the path-selector rule
-        return normalized_path(text_path, cwd) == normalized_path(exact, "");
+    path_policy_result(ValueRef::Literal(text_path), policy, cwd, "").is_match()
+}
+
+fn comparison_result(result: Option<bool>, coordinate: &str) -> Predicate {
+    result.map_or_else(
+        || Predicate::unknown(coordinate.to_owned()),
+        Predicate::known,
+    )
+}
+
+fn path_policy_result(
+    value: ValueRef<'_>,
+    policy: &PathPolicy,
+    cwd: &str,
+    coordinate: &str,
+) -> Predicate {
+    if policy.any == Some(true) {
+        return Predicate::Match;
     }
-    if let Some(within_root) = &policy.within {
-        return path_within(text_path, within_root, cwd);
+    for (root, mode) in [
+        (&policy.exact, PathMode::Exact),
+        (&policy.within, PathMode::Within),
+        (&policy.outside, PathMode::Outside),
+        (&policy.glob, PathMode::Glob),
+    ] {
+        if let Some(root) = root {
+            return comparison_result(root.matches(value, cwd, mode), coordinate);
+        }
     }
-    if let Some(outside_root) = &policy.outside {
-        return !path_within(text_path, outside_root, cwd);
-    }
-    false
+    Predicate::NoMatch
 }
 
 // ── Closed selector semantics ───────────────────────────────────────────────
@@ -191,21 +194,26 @@ pub fn path_matches_policy(text_path: &str, policy: &PathPolicy, cwd: &str) -> b
 /// One string-value selector against one complete literal token.
 /// `regex` matches the whole value in the fixed `re2-v1` dialect (cache holds
 /// the `\A(?:…)\z`-anchored compilation), never a substring.
-fn string_value_holds(
+fn string_value_result(
     selector: &StringValueSelector,
-    text: &str,
-    resolvable: bool,
+    value: ValueRef<'_>,
     regexes: &grammar::RegexCache,
-) -> bool {
-    // a selector only ever selects a complete literal token (an active
-    // expansion placeholder carries the replacement marker and is not literal)
-    if !resolvable {
-        return false;
-    }
+    coordinate: &str,
+) -> Predicate {
     match selector {
-        StringValueSelector::Any => true,
-        StringValueSelector::OneOf(one_of) => one_of.iter().any(|l| l == text),
-        StringValueSelector::Regex(pattern) => regexes.whole_match(pattern, text),
+        StringValueSelector::Any => Predicate::Match,
+        StringValueSelector::OneOf(one_of) => Predicate::any(
+            one_of
+                .iter()
+                .map(|expected| comparison_result(expected.matches(value), coordinate)),
+        ),
+        StringValueSelector::Regex(pattern) => comparison_result(
+            match value {
+                ValueRef::Literal(text) => Some(regexes.whole_match(pattern, text)),
+                _ => None,
+            },
+            coordinate,
+        ),
     }
 }
 
@@ -216,11 +224,22 @@ fn string_value_holds(
 /// `/work/project/file` and a schema-accepted `/repo/` root matches the
 /// normalized candidate `/repo`.
 pub fn path_selector_holds(selector: &PathSelector, text: &str, cwd: &str) -> bool {
-    match selector {
-        PathSelector::Exact { exact } => normalized_path(text, cwd) == normalized_path(exact, ""),
-        PathSelector::Within { within } => path_within(text, within, cwd),
-        PathSelector::Outside { outside } => !path_within(text, outside, cwd),
-    }
+    path_selector_result(selector, ValueRef::Literal(text), cwd, "").is_match()
+}
+
+fn path_selector_result(
+    selector: &PathSelector,
+    value: ValueRef<'_>,
+    cwd: &str,
+    coordinate: &str,
+) -> Predicate {
+    let (path, mode) = match selector {
+        PathSelector::Exact { exact } => (exact, PathMode::Exact),
+        PathSelector::Within { within } => (within, PathMode::Within),
+        PathSelector::Outside { outside } => (outside, PathMode::Outside),
+        PathSelector::Glob { glob } => (glob, PathMode::Glob),
+    };
+    comparison_result(path.matches(value, cwd, mode), coordinate)
 }
 
 /// `path` normalized lexically against `cwd` (join + `.` / `..` resolution,
@@ -236,168 +255,162 @@ pub fn normalized_path(path: &str, cwd: &str) -> String {
 
 /// One token-value selector (string arms, or the `path` arm) against one
 /// literal token.
-fn token_value_holds(
+fn token_value_result(
     selector: &TokenSelector,
-    text: &str,
-    resolvable: bool,
+    value: ValueRef<'_>,
     regexes: &grammar::RegexCache,
     cwd: &str,
-) -> bool {
+    coordinate: &str,
+) -> Predicate {
     match selector {
-        TokenSelector::Str(s) => string_value_holds(s, text, resolvable, regexes),
-        TokenSelector::Path(path) => resolvable && path_selector_holds(path, text, cwd),
+        TokenSelector::Str(s) => string_value_result(s, value, regexes, coordinate),
+        TokenSelector::Path(path) => path_selector_result(path, value, cwd, coordinate),
     }
 }
 
 // ── Ordinary predicate satisfaction (ask/deny) ──────────────────────────────
 
-fn state_class(state: EvidenceState) -> EvidenceClass {
+pub(super) fn state_class(state: EvidenceState) -> EvidenceClass {
     match state {
         EvidenceState::Complete => EvidenceClass::Complete,
+        EvidenceState::Parameter => EvidenceClass::Parameter,
         EvidenceState::Opaque(_) => EvidenceClass::Opaque,
         EvidenceState::Invalid(_) => EvidenceClass::Invalid,
     }
 }
 
 pub fn predicate_holds(m: &grammar::Match, f: &PartFacts) -> bool {
-    let classification = m.classification;
-    let raw = m.raw.as_ref();
-    let arguments = m.arguments.as_ref();
-    let options = m.options.as_ref();
-    let environment = m.environment.as_ref();
-    let redirects = m.redirects.as_ref();
-    let paths = m.paths.as_ref();
-    let facts = m.facts.as_ref();
-    let nested_parts = m.nested_parts.as_ref();
-
-    if let Some(cls) = classification
-        && cls != state_class(f.part.state)
-    {
-        return false;
-    }
-    if let Some(pattern) = raw
-        && !glob(&f.part.raw, pattern)
-    {
-        return false;
-    }
-    if let Some(a) = arguments
-        && !arguments_holds(a, f.positionals)
-    {
-        return false;
-    }
-    if let Some(o) = options
-        && !options_holds(o, f)
-    {
-        return false;
-    }
-    if let Some(e) = environment
-        && !environment_holds(e, &f.part.assigns, f.regexes)
-    {
-        return false;
-    }
-    if let Some(r) = redirects
-        && !redirects_holds(r, &f.part.redirects)
-    {
-        return false;
-    }
-    if let Some(p) = paths
-        && !paths_matcher_holds(p, f.path_coords, f.cwd)
-    {
-        return false;
-    }
-    if let Some(fm) = facts
-        && !facts_matcher_holds(fm, &f.part.facts, f.regexes, f.cwd)
-    {
-        return false;
-    }
-    if let Some(np) = nested_parts
-        && !nested_matcher_holds(np, f.nested)
-    {
-        return false;
-    }
-    true
+    predicate_result(m, f).is_match()
 }
 
-/// Design's argument predicates (ordinary ask/deny): `exact` = anchored
-/// positional-token sequence (the listed tokens match positionally from 0,
-/// unrelated trailing evidence is absent from the predicate — denies need
-/// not describe every argument); `prefix` = same anchored semantics kept
-/// for vocabulary symmetry; `containsAny` = ∃ token × ∃ glob.
-/// For allow, `exact` means total coverage of the positional list (see
-/// allow_covers) — the action-sensitive meaning of one selector object.
-fn arguments_holds(a: &grammar::ArgumentsMatcher, positionals: &[ArgToken]) -> bool {
-    if a.exact.is_some() && (a.prefix.is_some() || a.remainder.is_some()) {
-        return false;
-    }
-    if let Some(exact) = &a.exact {
-        if positionals.len() < exact.len() {
-            return false;
-        }
-        if positionals[..exact.len()]
-            .iter()
-            .map(|t| t.text.as_str())
-            .ne(exact.iter().map(|s| s.as_str()))
-        {
-            return false;
-        }
-    }
-    if let Some(prefix) = &a.prefix
-        && (positionals.len() < prefix.len()
-            || positionals[..prefix.len()]
-                .iter()
-                .map(|t| t.text.as_str())
-                .ne(prefix.iter().map(|s| s.as_str())))
+use super::predicate::Predicate;
+
+pub fn predicate_result(m: &grammar::Match, f: &PartFacts) -> Predicate {
+    if m.classification
+        .is_some_and(|cls| cls != state_class(f.part.state))
     {
-        return false;
+        return Predicate::NoMatch;
     }
-    if let Some(globs) = &a.contains_any
-        && !globs
-            .iter()
-            .any(|g| positionals.iter().any(|t| glob(&t.text, g)))
-    {
-        return false;
+    let mut result = Predicate::Match;
+    if let Some(raw) = &m.raw {
+        result = result.and_then(|| Predicate::known(glob(&f.part.raw, raw)));
     }
-    true
+    if let Some(a) = &m.arguments {
+        result = result.and_then(|| arguments_result(a, f));
+    }
+    if let Some(o) = &m.options {
+        result = result.and_then(|| options_result(o, f));
+    }
+    if let Some(e) = &m.environment {
+        result = result.and_then(|| environment_result(e, &f.part.assigns, f.regexes));
+    }
+    if let Some(r) = &m.redirects {
+        result = result.and_then(|| Predicate::known(redirects_holds(r, &f.part.redirects)));
+    }
+    if let Some(p) = &m.paths {
+        result = result.and_then(|| paths_result(p, f.path_coords, f.cwd));
+    }
+    if let Some(fm) = &m.facts {
+        result = result.and_then(|| {
+            Predicate::known(facts_matcher_holds(fm, &f.part.facts, f.regexes, f.cwd))
+        });
+    }
+    if let Some(np) = &m.nested_parts {
+        result = result.and_then(|| Predicate::known(nested_matcher_holds(np, f.nested)));
+    }
+    result
 }
 
-fn options_holds(o: &grammar::OptionsMatcher, f: &PartFacts) -> bool {
-    if let Some(none) = o.none
-        && none
-        && !f.canonical.is_empty()
-    {
-        return false;
+/// Ordinary exact matches the entire list; prefix matches its start.
+fn arguments_result(a: &grammar::ArgumentsMatcher, f: &PartFacts) -> Predicate {
+    if a.remainder.is_some() || (a.exact.is_some() && a.prefix.is_some()) {
+        return Predicate::NoMatch;
     }
-    if let Some(present_all) = &o.present_all
-        && !present_all.iter().all(|id| f.canonical.contains_key(id))
-    {
-        return false;
+    let positionals = f.positionals;
+    let mut result = Predicate::Match;
+    for (kind, expected) in [("exact", &a.exact), ("prefix", &a.prefix)] {
+        if let Some(expected) = expected {
+            if positionals.len() < expected.len()
+                || (kind == "exact" && positionals.len() != expected.len())
+            {
+                return Predicate::NoMatch;
+            } else {
+                result = result.and_then(|| {
+                    Predicate::all(expected.iter().zip(positionals).enumerate().map(
+                        |(i, (e, t))| {
+                            if t.resolvable {
+                                Predicate::known(e == &t.text)
+                            } else {
+                                Predicate::unknown(format!("/arguments/{kind}/{i}"))
+                            }
+                        },
+                    ))
+                });
+            }
+        }
     }
-    if let Some(present_any) = &o.present_any
-        && !present_any.iter().any(|id| f.canonical.contains_key(id))
-    {
-        return false;
-    }
-    if let Some(absent_all) = &o.absent_all
-        && absent_all.iter().any(|id| f.canonical.contains_key(id))
-    {
-        return false;
-    }
-    if let Some(values) = &o.values
-        && !values.iter().all(|(id, sel)| {
-            f.canonical.get(id).map(|occs| {
-                occs.iter().any(|occ| {
-                    occ.values.iter().any(|(v, resolvable)| {
-                        token_value_holds(sel, v, *resolvable, f.regexes, f.cwd)
-                    })
+    if let Some(globs) = &a.contains_any {
+        result = result.and_then(|| {
+            Predicate::any(globs.iter().enumerate().flat_map(|(i, g)| {
+                positionals.iter().map(move |t| {
+                    if t.resolvable {
+                        Predicate::known(glob(&t.text, g))
+                    } else {
+                        Predicate::unknown(format!("/arguments/containsAny/{i}"))
+                    }
                 })
-            }) == Some(true)
-        })
-    {
-        return false;
+            }))
+        });
     }
-    // positional `containsAny` in the design maps to arguments, and an
-    // `allowed` policy never participates in ordinary matching
-    true
+    if let Some(any_not) = &a.any_not {
+        result = result.and_then(|| {
+            Predicate::any(any_not.coordinate.select(positionals).map(|(_, token)| {
+                token_value_result(
+                    &any_not.value,
+                    token.value(),
+                    f.regexes,
+                    f.cwd,
+                    "/arguments/anyNot/value",
+                )
+                .negate()
+            }))
+        });
+    }
+    result
+}
+
+fn options_result(o: &grammar::OptionsMatcher, f: &PartFacts) -> Predicate {
+    let mut result = Predicate::known(o.none != Some(true) || f.canonical.is_empty());
+    if let Some(ids) = &o.present_all {
+        result =
+            result.and_then(|| Predicate::known(ids.iter().all(|id| f.canonical.contains_key(id))));
+    }
+    if let Some(ids) = &o.present_any {
+        result =
+            result.and_then(|| Predicate::known(ids.iter().any(|id| f.canonical.contains_key(id))));
+    }
+    if let Some(ids) = &o.absent_all {
+        result = result
+            .and_then(|| Predicate::known(ids.iter().all(|id| !f.canonical.contains_key(id))));
+    }
+    if let Some(values) = &o.values {
+        result = result.and_then(|| {
+            Predicate::all(values.iter().map(|(id, selector)| {
+                let coordinate = format!(
+                    "/options/values/{}",
+                    id.replace('~', "~0").replace('/', "~1")
+                );
+                f.canonical.get(id).map_or(Predicate::NoMatch, |occs| {
+                    Predicate::any(occs.iter().flat_map(|occ| {
+                        occ.values.iter().map(|v| {
+                            token_value_result(selector, v.value(), f.regexes, f.cwd, &coordinate)
+                        })
+                    }))
+                })
+            }))
+        });
+    }
+    result
 }
 
 fn env_value_text(a: &EnvAssign) -> &str {
@@ -419,7 +432,13 @@ fn env_test_matches(test: &EnvironmentTest, a: &EnvAssign, regexes: &grammar::Re
         return false;
     }
     if let Some(v) = &test.value
-        && !string_selector_matches(v, env_value_text(a), regexes)
+        && !string_value_result(
+            v,
+            ValueRef::new(env_value_text(a), a.parameter.as_ref(), a.resolvable),
+            regexes,
+            "",
+        )
+        .is_match()
     {
         return false;
     }
@@ -428,56 +447,66 @@ fn env_test_matches(test: &EnvironmentTest, a: &EnvAssign, regexes: &grammar::Re
     {
         return false;
     }
-    if let Some(true) = test.prefix {
-        // every recorded assignment is a command-prefix assignment
-    }
-    true
-}
-
-fn environment_holds(
-    e: &grammar::EnvironmentMatcher,
-    assigns: &[EnvAssign],
-    regexes: &grammar::RegexCache,
-) -> bool {
-    stress_none_env(e, assigns)
-        && existentials(e, assigns, regexes)
-        && universals(e, assigns, regexes)
-}
-
-fn stress_none_env(e: &grammar::EnvironmentMatcher, assigns: &[EnvAssign]) -> bool {
-    if let Some(true) = e.none
-        && !assigns.is_empty()
+    if let Some(prefix) = test.prefix
+        && prefix != a.prefix
     {
         return false;
     }
     true
 }
 
-fn existentials(
+#[cfg(test)]
+fn environment_holds(
     e: &grammar::EnvironmentMatcher,
     assigns: &[EnvAssign],
     regexes: &grammar::RegexCache,
 ) -> bool {
-    let Some(any) = &e.any else { return true };
-    any.iter()
-        .any(|test| assigns.iter().any(|a| env_test_matches(test, a, regexes)))
+    environment_result(e, assigns, regexes).is_match()
 }
 
-fn universals(
+fn environment_result(
     e: &grammar::EnvironmentMatcher,
     assigns: &[EnvAssign],
     regexes: &grammar::RegexCache,
-) -> bool {
-    let Some(all) = &e.all else { return true };
-    if all.is_empty() {
-        return false;
+) -> Predicate {
+    let entry = |test: &EnvironmentTest, a: &EnvAssign, coordinate: String| {
+        let structure = Predicate::known(
+            test.name == a.name
+                && test.occurrence.is_none_or(|o| o.selects(a.ordinal))
+                && test.prefix.is_none_or(|prefix| prefix == a.prefix),
+        );
+        structure.and_then(|| match &test.value {
+            None | Some(StringValueSelector::Any) => Predicate::Match,
+            Some(selector) => string_value_result(
+                selector,
+                ValueRef::new(env_value_text(a), a.parameter.as_ref(), a.resolvable),
+                regexes,
+                &coordinate,
+            ),
+        })
+    };
+    let mut result = Predicate::known(e.none != Some(true) || assigns.is_empty());
+    if let Some(any) = &e.any {
+        result = result.and_then(|| {
+            Predicate::any(any.iter().enumerate().flat_map(|(i, test)| {
+                assigns
+                    .iter()
+                    .map(move |a| entry(test, a, format!("/environment/any/{i}/value")))
+            }))
+        });
     }
-    // `all` = ∀ assignment ∃ test (spec §6.6): every recorded assignment must
-    // satisfy at least one entry — a partial or first-only match never
-    // qualifies the dimension (fail closed).
-    assigns
-        .iter()
-        .all(|a| all.iter().any(|test| env_test_matches(test, a, regexes)))
+    if let Some(all) = &e.all {
+        result = result.and_then(|| {
+            Predicate::all(assigns.iter().map(|a| {
+                Predicate::any(
+                    all.iter()
+                        .enumerate()
+                        .map(|(i, test)| entry(test, a, format!("/environment/all/{i}/value"))),
+                )
+            }))
+        });
+    }
+    result
 }
 
 /// `any`/`all`/`none` semantics: none = zero items; any = ∃ item × ∃ entry;
@@ -521,7 +550,8 @@ fn redirect_test_holds(test: &RedirectTest, o: &RedirectObs) -> bool {
         None => true,
     };
     let kind_ok = match test.target_kind {
-        Some(grammar::TargetKindKind::LiteralPath) => !o.is_fd_target,
+        Some(grammar::TargetKindKind::ParameterPath) => o.parameter.is_some(),
+        Some(grammar::TargetKindKind::LiteralPath) => !o.is_fd_target && o.target_resolvable,
         Some(grammar::TargetKindKind::Fd) => o.is_fd_target,
         None => true,
     };
@@ -588,50 +618,43 @@ pub fn coordinate_matches(sel: &PathCoordinateSelector, tag: &PathSourceTag) -> 
 
 /// Ask/deny path predicates over the runtime coordinates they may select:
 /// an entry matches one coordinate when the coordinate selector matches AND
-/// the recorded path is a resolvable literal satisfying the entry's lexical
-/// policy (`exact`/`within`/`outside`) — a tag-only match would fire deny/ask
+/// the typed path satisfies the entry's lexical policy — a tag-only match would fire deny/ask
 /// on paths the entry's policy never named.
 pub fn paths_matcher_holds(
     p: &grammar::PathsMatcher,
     coords: &[PathCoordinateObs],
     cwd: &str,
 ) -> bool {
-    if let Some(true) = p.none
-        && !coords.is_empty()
-    {
-        return false;
-    }
+    paths_result(p, coords, cwd).is_match()
+}
+
+fn paths_result(p: &grammar::PathsMatcher, coords: &[PathCoordinateObs], cwd: &str) -> Predicate {
+    let entry = |e: &grammar::PathEntry, c: &PathCoordinateObs, coordinate: String| {
+        Predicate::known(coordinate_matches(&e.coordinate, &c.source))
+            .and_then(|| path_policy_result(c.value.value(), &e.policy(), cwd, &coordinate))
+    };
+    let mut result = Predicate::known(p.none != Some(true) || coords.is_empty());
     if let Some(any) = &p.any {
-        if any.is_empty() {
-            return false;
-        }
-        if !any.iter().any(|entry| {
-            coords.iter().any(|c| {
-                c.resolvable
-                    && coordinate_matches(&entry.coordinate, &c.source)
-                    && path_matches_policy(&c.path, &entry.policy(), cwd)
-            })
-        }) {
-            return false;
-        }
+        result = result.and_then(|| {
+            Predicate::any(any.iter().enumerate().flat_map(|(i, e)| {
+                coords
+                    .iter()
+                    .map(move |c| entry(e, c, format!("/paths/any/{i}")))
+            }))
+        });
     }
     if let Some(all) = &p.all {
-        if all.is_empty() {
-            return false;
-        }
-        if !coords.is_empty()
-            && !coords.iter().all(|c| {
-                all.iter().any(|entry| {
-                    c.resolvable
-                        && coordinate_matches(&entry.coordinate, &c.source)
-                        && path_matches_policy(&c.path, &entry.policy(), cwd)
-                })
-            })
-        {
-            return false;
-        }
+        result = result.and_then(|| {
+            Predicate::all(coords.iter().map(|c| {
+                Predicate::any(
+                    all.iter()
+                        .enumerate()
+                        .map(|(i, e)| entry(e, c, format!("/paths/all/{i}"))),
+                )
+            }))
+        });
     }
-    true
+    result
 }
 
 /// Analyzer fact test against one observed fact (ask/deny predicates and
@@ -822,24 +845,13 @@ fn string_selector_matches(
     value: &str,
     regexes: &grammar::RegexCache,
 ) -> bool {
-    match sel {
-        grammar::StringValueSelector::Any => true,
-        grammar::StringValueSelector::OneOf(one_of) => one_of.iter().any(|w| w == value),
-        // whole-value re2-v1 matching from the load-time cache; an uncompiled
-        // pattern cannot match (fail closed — config load always compiles)
-        grammar::StringValueSelector::Regex(pattern) => regexes.whole_match(pattern, value),
-    }
+    string_value_result(sel, ValueRef::Literal(value), regexes, "").is_match()
 }
 
 /// Lexical path semantics on path-typed fact values (design §Lexical path
-/// policy): exact full-string compare; within/outside on component
-/// boundaries. No I/O, no coercion.
+/// policy), shared with token and coordinate paths. No I/O, no coercion.
 fn path_selector_matches(sel: &grammar::PathSelector, value: &str, cwd: &str) -> bool {
-    match sel {
-        grammar::PathSelector::Exact { exact } => exact == value,
-        grammar::PathSelector::Within { within } => path_within(value, within, cwd),
-        grammar::PathSelector::Outside { outside } => !path_within(value, outside, cwd),
-    }
+    path_selector_holds(sel, value, cwd)
 }
 
 fn nested_test(e: &grammar::NestedPartTest, n: &NestedResult) -> bool {
@@ -950,6 +962,7 @@ pub fn allow_covers(
     ctx: &PartFacts,
     effective_redirect: &grammar::RedirectPolicy,
     cwd: &str,
+    permissions: Option<&grammar::ExpansionPermissions>,
 ) -> Result<(), Vec<CoverageCode>> {
     let mut failures: Vec<CoverageCode> = Vec::new();
 
@@ -957,9 +970,39 @@ pub fn allow_covers(
         failures.push(CoverageCode::AllowEvidenceNotComplete);
         return Err(failures);
     }
-    if !matches!(m.classification, Some(EvidenceClass::Complete)) {
+    if m.classification
+        .is_some_and(|c| c != state_class(ctx.part.state))
+    {
         failures.push(CoverageCode::AllowEvidenceNotComplete);
         return Err(failures);
+    }
+    let empty = grammar::ExpansionPermissions::default();
+    let permissions = permissions.unwrap_or(&empty);
+    for arg in ctx.positionals {
+        if let Some(parameter) = &arg.parameter
+            && (!ctx.parameter_boundary || !permissions.arguments.contains(&parameter.name))
+        {
+            failures.push(CoverageCode::AllowCoverageMissing);
+        }
+    }
+    for parameter in &ctx.option_parameters {
+        if !permissions.option_values.contains(&parameter.name) {
+            failures.push(CoverageCode::AllowCoverageMissing);
+        }
+    }
+    for assign in &ctx.part.assigns {
+        if let Some(parameter) = &assign.parameter
+            && !permissions.assignment_values.contains(&parameter.name)
+        {
+            failures.push(CoverageCode::AllowCoverageMissing);
+        }
+    }
+    for redirect in &ctx.part.redirects {
+        if let Some(parameter) = &redirect.parameter
+            && !permissions.redirect_targets.contains(&parameter.name)
+        {
+            failures.push(CoverageCode::AllowCoverageMissing);
+        }
     }
 
     // ── arguments ──
@@ -1052,10 +1095,11 @@ pub fn allow_covers(
                 // allow entries carry every closed dimension (validated at
                 // config load); coverage reuses the shared entry semantics —
                 // value selector + occurrence ordinal included
-                let covered = assign.resolvable
-                    && entries
-                        .iter()
-                        .any(|test: &EnvironmentTest| env_test_matches(test, assign, ctx.regexes));
+                let covered = (assign.resolvable || assign.parameter.is_some())
+                    && entries.iter().any(|test: &EnvironmentTest| {
+                        env_test_matches(test, assign, ctx.regexes)
+                            && (assign.resolvable || test.value.is_some())
+                    });
                 if !covered {
                     failures.push(CoverageCode::AllowCoverageMissing);
                     break;
@@ -1083,11 +1127,11 @@ pub fn allow_covers(
         Some(p) if p.all.is_some() => {
             let entries = p.all.as_ref().unwrap();
             for coord in ctx.path_coords {
-                let covered = coord.resolvable
-                    && entries.iter().any(|entry: &grammar::PathEntry| {
-                        coordinate_matches(&entry.coordinate, &coord.source)
-                            && path_matches_policy(&coord.path, &entry.policy(), cwd)
-                    });
+                let covered = entries.iter().any(|entry: &grammar::PathEntry| {
+                    coordinate_matches(&entry.coordinate, &coord.source)
+                        && path_policy_result(coord.value.value(), &entry.policy(), cwd, "")
+                            .is_match()
+                });
                 if !covered {
                     failures.push(CoverageCode::AllowCoverageMissing);
                     break;
@@ -1210,7 +1254,7 @@ fn option_values_covers(
             if !occs.iter().all(|o| {
                 o.values
                     .iter()
-                    .all(|(v, resolvable)| token_value_holds(each, v, *resolvable, regexes, cwd))
+                    .all(|v| token_value_result(each, v.value(), regexes, cwd, "").is_match())
             }) {
                 return Err(fail());
             }
@@ -1223,8 +1267,8 @@ fn option_values_covers(
                 if occ.values.len() != by_position.len() {
                     return Err(fail());
                 }
-                for (sel, (v, resolvable)) in by_position.iter().zip(occ.values.iter()) {
-                    if !token_value_holds(sel, v, *resolvable, regexes, cwd) {
+                for (sel, v) in by_position.iter().zip(occ.values.iter()) {
+                    if !token_value_result(sel, v.value(), regexes, cwd, "").is_match() {
                         return Err(fail());
                     }
                 }
@@ -1240,7 +1284,7 @@ fn remainder_fits(
     token: &ArgToken,
     cwd: &str,
 ) -> bool {
-    token_value_holds(selector, &token.text, token.resolvable, regexes, cwd)
+    token_value_result(selector, token.value(), regexes, cwd, "").is_match()
 }
 
 /// Every redirect occurrence is covered by some redirect entry (structure).
@@ -1263,7 +1307,7 @@ fn redirect_policy_covers(
     };
     for o in redirects {
         // unsupported operator form or dynamic target can never allow
-        if o.op.is_none() || !o.target_resolvable {
+        if o.op.is_none() || (!o.target_resolvable && o.parameter.is_none()) {
             return Err(CoverageCode::RedirectPolicyUncovered);
         }
         let op = o.op.unwrap();
@@ -1287,12 +1331,13 @@ fn fd_matches(selector: &grammar::FdSelector, observed: Option<u32>) -> bool {
 }
 
 fn target_kind_matches(kind: grammar::TargetKindKind, o: &RedirectObs) -> bool {
-    if o.op.is_none() || !o.target_resolvable {
+    if o.op.is_none() {
         return false;
     }
     match kind {
-        grammar::TargetKindKind::LiteralPath => !o.is_fd_target,
-        grammar::TargetKindKind::Fd => o.is_fd_target,
+        grammar::TargetKindKind::ParameterPath => o.parameter.is_some(),
+        grammar::TargetKindKind::LiteralPath => o.target_resolvable && !o.is_fd_target,
+        grammar::TargetKindKind::Fd => o.target_resolvable && o.is_fd_target,
     }
 }
 
@@ -1304,10 +1349,7 @@ fn redirect_paths_covers(
 ) -> Result<(), CoverageCode> {
     let entries = match coverage {
         grammar::PathCoverage::None { none: true } => {
-            return if redirects
-                .iter()
-                .all(|o| o.is_fd_target || !o.target_resolvable || o.op.is_none())
-            {
+            return if redirects.iter().all(|o| o.is_fd_target || o.op.is_none()) {
                 Ok(())
             } else {
                 Err(CoverageCode::RedirectPolicyUncovered)
@@ -1319,13 +1361,19 @@ fn redirect_paths_covers(
         grammar::PathCoverage::All { all } => all,
     };
     for o in redirects {
-        if o.op.is_none() || !o.target_resolvable || o.is_fd_target {
-            continue; // fd targets and dynamic targets are structural (above)
+        if o.op.is_none() || o.is_fd_target {
+            continue;
         }
         let op = o.op.unwrap();
         if !any_of(entries, |e: &grammar::PathEntry| {
             redirect_coordinate_matches(&e.coordinate, op, o.source_fd, o.ordinal)
-                && path_matches_policy(&o.target, &e.policy(), cwd)
+                && path_policy_result(
+                    ValueRef::new(&o.target, o.parameter.as_ref(), o.target_resolvable),
+                    &e.policy(),
+                    cwd,
+                    "",
+                )
+                .is_match()
         }) {
             return Err(CoverageCode::RedirectPolicyUncovered);
         }
@@ -1353,6 +1401,107 @@ fn redirect_coordinate_matches(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sequential_dimensions_continue_after_unknown_until_known_no_match() {
+        let graph = crate::checker::split::extract(
+            "A=$HOME C=/public echo -a \"$HOME\" -- \"$HOME\" /public",
+        );
+        let part = &graph.parts[0];
+        let regexes = grammar::RegexCache::default();
+        let coords = [
+            PathCoordinateObs {
+                source: PathSourceTag::Argument { index: 0 },
+                value: part.argv[4].clone(),
+            },
+            PathCoordinateObs {
+                source: PathSourceTag::Argument { index: 1 },
+                value: part.argv[5].clone(),
+            },
+        ];
+        let facts = PartFacts {
+            option_parameters: vec![],
+            parameter_boundary: true,
+            part,
+            profile_id: Some("echo"),
+            positionals: &part.argv[4..],
+            canonical: std::collections::BTreeMap::from([(
+                "a".into(),
+                vec![OptionOccurrenceView {
+                    ordinal: 1,
+                    values: vec![part.argv[2].clone()],
+                }],
+            )]),
+            path_coords: &coords,
+            nested: &[],
+            cwd: "/repo",
+            regexes: &regexes,
+        };
+        let unknown: grammar::Match = serde_json::from_value(json!({
+            "arguments":{"prefix":["/secret"]}
+        }))
+        .unwrap();
+        assert!(matches!(
+            predicate_result(&unknown, &facts),
+            Predicate::Unknown(_)
+        ));
+        for mut tail in [
+            json!({"options":{"presentAll":["missing"]}}),
+            json!({"environment":{"any":[{"name":"missing"}]}}),
+            json!({"paths":{"any":[{"coordinate":{"argument":{"index":9}},"within":"/secret"}]}}),
+        ] {
+            tail["arguments"] = json!({"prefix":["/secret"]});
+            let matcher: grammar::Match = serde_json::from_value(tail).unwrap();
+            assert_eq!(predicate_result(&matcher, &facts), Predicate::NoMatch);
+        }
+
+        let options: grammar::OptionsMatcher = serde_json::from_value(json!({
+            "values":{"a":{"oneOf":["/secret"]}}
+        }))
+        .unwrap();
+        assert!(matches!(
+            options_result(&options, &facts),
+            Predicate::Unknown(_)
+        ));
+        let options: grammar::OptionsMatcher = serde_json::from_value(json!({
+            "values":{"a":{"oneOf":["/secret"]},"b":{"oneOf":["/secret"]}}
+        }))
+        .unwrap();
+        assert_eq!(options_result(&options, &facts), Predicate::NoMatch);
+
+        let environment: grammar::EnvironmentMatcher = serde_json::from_value(json!({
+            "any":[{"name":"A","value":{"oneOf":["/secret"]}}]
+        }))
+        .unwrap();
+        assert!(matches!(
+            environment_result(&environment, &part.assigns, &regexes),
+            Predicate::Unknown(_)
+        ));
+        let environment: grammar::EnvironmentMatcher = serde_json::from_value(json!({
+            "any":[{"name":"A","value":{"oneOf":["/secret"]}}],
+            "all":[{"name":"C","value":{"any":true}}]
+        }))
+        .unwrap();
+        assert_eq!(
+            environment_result(&environment, &part.assigns, &regexes),
+            Predicate::NoMatch
+        );
+
+        let paths: grammar::PathsMatcher = serde_json::from_value(json!({
+            "any":[{"coordinate":{"argument":{"index":0}},"within":"/secret"}]
+        }))
+        .unwrap();
+        assert!(matches!(
+            paths_result(&paths, &coords, "/repo"),
+            Predicate::Unknown(_)
+        ));
+        let paths: grammar::PathsMatcher = serde_json::from_value(json!({
+            "any":[{"coordinate":{"argument":{"index":0}},"within":"/secret"}],
+            "all":[{"coordinate":{"argument":{"index":1}},"within":"/secret"}]
+        }))
+        .unwrap();
+        assert_eq!(paths_result(&paths, &coords, "/repo"), Predicate::NoMatch);
+    }
 
     #[test]
     fn glob_basics() {
@@ -1428,7 +1577,7 @@ mod tests {
     #[test]
     fn exact_path_selector_normalizes_lexically() {
         let sel = PathSelector::Exact {
-            exact: "/work/project/file".into(),
+            exact: "/work/project/file".parse().unwrap(),
         };
         assert!(path_selector_holds(&sel, "./sub/../file", "/work/project"));
         assert!(path_selector_holds(
@@ -1453,7 +1602,7 @@ mod tests {
         // a schema-accepted trailing-slash root matches the bare root
         assert!(path_selector_holds(
             &PathSelector::Exact {
-                exact: "/work/project/file/".into(),
+                exact: "/work/project/file/".parse().unwrap(),
             },
             "file",
             "/work/project"
@@ -1469,9 +1618,11 @@ mod tests {
     #[test]
     fn path_policy_exact_normalizes_lexically() {
         let policy = PathPolicy {
-            exact: Some("/work/project/file".into()),
+            any: None,
+            exact: Some("/work/project/file".parse().unwrap()),
             within: None,
             outside: None,
+            glob: None,
         };
         assert!(path_matches_policy(
             "./sub/../file",
@@ -1486,9 +1637,11 @@ mod tests {
         ));
         // a trailing-slash exact root is equal to the slashless root
         let policy = PathPolicy {
-            exact: Some("/work/project/file/".into()),
+            any: None,
+            exact: Some("/work/project/file/".parse().unwrap()),
             within: None,
             outside: None,
+            glob: None,
         };
         assert!(path_matches_policy("file", &policy, "/work/project"));
         assert!(path_matches_policy(
@@ -1900,6 +2053,7 @@ mod tests {
     #[test]
     fn redirect_occurrence_selects_one_based_ordinal_in_any_and_all() {
         let obs = |ordinal: u32| RedirectObs {
+            parameter: None,
             op: Some(grammar::RedirectOp::Out),
             source_fd: None,
             target: "/tmp/out".into(),
@@ -1961,6 +2115,8 @@ mod tests {
 
     fn env(name: &str, value_text: &str, ordinal: u32) -> EnvAssign {
         EnvAssign {
+            parameter: None,
+            prefix: true,
             name: name.into(),
             text: format!("{name}={value_text}"),
             resolvable: true,

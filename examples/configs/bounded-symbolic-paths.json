@@ -1,0 +1,659 @@
+{
+  "version": 4,
+  "defaults": {
+    "action": "ask",
+    "redirectPolicy": "no-redirects"
+  },
+  "redirectPolicies": {
+    "no-redirects": {
+      "redirects": {
+        "none": true
+      },
+      "paths": {
+        "none": true
+      }
+    }
+  },
+  "profiles": [
+    {
+      "id": "example-tool",
+      "executables": [
+        "example-tool"
+      ],
+      "analyzer": "generic-v1",
+      "options": {
+        "config": {
+          "aliases": [
+            "--config"
+          ],
+          "arity": 1,
+          "inline": true
+        }
+      },
+      "pathSources": [
+        {
+          "optionValue": {
+            "option": "config",
+            "occurrence": "all",
+            "valueOrdinal": 1
+          }
+        }
+      ],
+      "rules": [
+        {
+          "id": "example-tool/symbolic",
+          "action": "allow",
+          "expansions": {
+            "optionValues": [
+              "HOME"
+            ]
+          },
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "exact": [
+                "inspect"
+              ]
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "config",
+                  "required": true,
+                  "repeatable": false,
+                  "values": {
+                    "each": {
+                      "oneOf": [
+                        "$HOME/.config/example-tool/config-a.yaml",
+                        "$HOME/.config/example-tool/config-b.yaml"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "optionValue": {
+                      "option": "config",
+                      "occurrence": "all",
+                      "valueOrdinal": 1
+                    }
+                  },
+                  "within": "$HOME/.config/example-tool"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        },
+        {
+          "id": "example-tool/literal",
+          "action": "allow",
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "exact": [
+                "inspect"
+              ]
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "config",
+                  "required": true,
+                  "repeatable": false,
+                  "values": {
+                    "each": {
+                      "oneOf": [
+                        "/etc/example-tool/config-a.yaml",
+                        "/etc/example-tool/config-b.yaml"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "optionValue": {
+                      "option": "config",
+                      "occurrence": "all",
+                      "valueOrdinal": 1
+                    }
+                  },
+                  "within": "/etc/example-tool"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "mktemp",
+      "executables": [
+        "mktemp"
+      ],
+      "analyzer": "generic-v1",
+      "options": {
+        "directory": {
+          "aliases": [
+            "-d"
+          ],
+          "arity": 0
+        },
+        "parent": {
+          "aliases": [
+            "-p"
+          ],
+          "arity": 1,
+          "inline": false
+        }
+      },
+      "pathSources": [
+        {
+          "argument": {
+            "index": 0,
+            "remainder": true
+          }
+        },
+        {
+          "optionValue": {
+            "option": "parent",
+            "occurrence": "all",
+            "valueOrdinal": 1
+          }
+        }
+      ],
+      "rules": [
+        {
+          "id": "mktemp/explicit-template",
+          "action": "ask",
+          "message": "Supply an explicit task.XXXXXX template.",
+          "match": {
+            "arguments": {
+              "exact": []
+            }
+          }
+        },
+        {
+          "id": "mktemp/absolute-0",
+          "action": "allow",
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "prefix": [],
+              "remainder": {
+                "each": {
+                  "regex": "/.*/task[.]X{6}"
+                }
+              }
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "directory",
+                  "required": true,
+                  "repeatable": false
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "argument": {
+                      "index": 0,
+                      "remainder": true
+                    }
+                  },
+                  "glob": "/tmp/**"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        },
+        {
+          "id": "mktemp/absolute-1",
+          "action": "allow",
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "prefix": [],
+              "remainder": {
+                "each": {
+                  "regex": "/.*/task[.]X{6}"
+                }
+              }
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "directory",
+                  "required": true,
+                  "repeatable": false
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "argument": {
+                      "index": 0,
+                      "remainder": true
+                    }
+                  },
+                  "glob": "/private/var/folders/*/*/T/*"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        },
+        {
+          "id": "mktemp/symbolic-template",
+          "action": "allow",
+          "expansions": {
+            "arguments": [
+              "TMPDIR"
+            ]
+          },
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "prefix": [],
+              "remainder": {
+                "each": {
+                  "oneOf": [
+                    "$TMPDIR/task.XXXXXX"
+                  ]
+                }
+              }
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "directory",
+                  "required": true,
+                  "repeatable": false
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "argument": {
+                      "index": 0,
+                      "remainder": true
+                    }
+                  },
+                  "within": "$TMPDIR"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        },
+        {
+          "id": "mktemp/parent-0",
+          "action": "allow",
+          "expansions": {
+            "optionValues": [
+              "TMPDIR"
+            ]
+          },
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "exact": [
+                "task.XXXXXX"
+              ]
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "directory",
+                  "required": true,
+                  "repeatable": false
+                },
+                {
+                  "option": "parent",
+                  "required": true,
+                  "repeatable": false,
+                  "values": {
+                    "each": {
+                      "path": {
+                        "exact": "$TMPDIR"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "argument": {
+                      "index": 0,
+                      "remainder": true
+                    }
+                  },
+                  "any": true
+                },
+                {
+                  "coordinate": {
+                    "optionValue": {
+                      "option": "parent",
+                      "occurrence": "all",
+                      "valueOrdinal": 1
+                    }
+                  },
+                  "exact": "$TMPDIR"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        },
+        {
+          "id": "mktemp/parent-1",
+          "action": "allow",
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "exact": [
+                "task.XXXXXX"
+              ]
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "directory",
+                  "required": true,
+                  "repeatable": false
+                },
+                {
+                  "option": "parent",
+                  "required": true,
+                  "repeatable": false,
+                  "values": {
+                    "each": {
+                      "path": {
+                        "exact": "/tmp"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "argument": {
+                      "index": 0,
+                      "remainder": true
+                    }
+                  },
+                  "any": true
+                },
+                {
+                  "coordinate": {
+                    "optionValue": {
+                      "option": "parent",
+                      "occurrence": "all",
+                      "valueOrdinal": 1
+                    }
+                  },
+                  "exact": "/tmp"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        },
+        {
+          "id": "mktemp/parent-2",
+          "action": "allow",
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "exact": [
+                "task.XXXXXX"
+              ]
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "directory",
+                  "required": true,
+                  "repeatable": false
+                },
+                {
+                  "option": "parent",
+                  "required": true,
+                  "repeatable": false,
+                  "values": {
+                    "each": {
+                      "path": {
+                        "glob": "/tmp/**"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "argument": {
+                      "index": 0,
+                      "remainder": true
+                    }
+                  },
+                  "any": true
+                },
+                {
+                  "coordinate": {
+                    "optionValue": {
+                      "option": "parent",
+                      "occurrence": "all",
+                      "valueOrdinal": 1
+                    }
+                  },
+                  "glob": "/tmp/**"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        },
+        {
+          "id": "mktemp/parent-3",
+          "action": "allow",
+          "redirectPolicy": {
+            "mode": "replace",
+            "policies": [
+              "no-redirects"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "exact": [
+                "task.XXXXXX"
+              ]
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "directory",
+                  "required": true,
+                  "repeatable": false
+                },
+                {
+                  "option": "parent",
+                  "required": true,
+                  "repeatable": false,
+                  "values": {
+                    "each": {
+                      "path": {
+                        "glob": "/private/var/folders/*/*/T/*"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "argument": {
+                      "index": 0,
+                      "remainder": true
+                    }
+                  },
+                  "any": true
+                },
+                {
+                  "coordinate": {
+                    "optionValue": {
+                      "option": "parent",
+                      "occurrence": "all",
+                      "valueOrdinal": 1
+                    }
+                  },
+                  "glob": "/private/var/folders/*/*/T/*"
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

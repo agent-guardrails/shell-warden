@@ -14,16 +14,21 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 const BIN: &str = env!("CARGO_BIN_EXE_shell-warden");
-const CONFIG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/examples/configs/shell-warden.example.jsonc"
-);
+const CONFIG_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/configs");
 
 fn run_case(name: &str, case: &Value) -> Value {
+    let config_file = case
+        .get("config")
+        .map(|config| {
+            config
+                .as_str()
+                .unwrap_or_else(|| panic!("case {name}: config must be a filename string"))
+        })
+        .unwrap_or("shell-warden.example.jsonc");
     let letter = format!("{}\n", serde_json::to_string(&case["letter"]).unwrap());
     let mut child = Command::new(BIN)
         .arg("--config")
-        .arg(CONFIG)
+        .arg(std::path::Path::new(CONFIG_DIR).join(config_file))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
