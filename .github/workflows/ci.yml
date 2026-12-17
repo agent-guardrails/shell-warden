@@ -83,7 +83,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: agent-guardrails/docs
-          ref: 868f0bfc03cb32ea8d42d510c842023f75282a5b
+          ref: 409e95240353e8b96593f4aada1d0dec70915b40
           path: contract-docs
           persist-credentials: false
       - name: Checkout existing verdict v3 consumer
