@@ -862,6 +862,10 @@
     {
       "path": "invalid/arguments-any-not-on-allow.json",
       "valid": false
+    },
+    {
+      "path": "valid/bash-script.json",
+      "valid": true
     }
   ]
 }

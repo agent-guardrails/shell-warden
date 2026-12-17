@@ -141,6 +141,9 @@ pub struct Part {
     /// `--` boundary position: option recognition ends here; every token
     /// after it is a positional argument. None = no `--` seen.
     pub dashdash: Option<usize>,
+    /// Script operand index on a recognized Bash interpreter parent. Words
+    /// from this index onward are not interpreter options.
+    pub(super) bash_script_index: Option<usize>,
 }
 
 impl Part {

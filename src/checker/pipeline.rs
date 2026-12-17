@@ -137,8 +137,7 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
                 .unwrap_or_default();
             // the executable head is evidence of profile selection, not a
             // positional argument: rules match arguments after it
-            let pos: Vec<ArgToken> = part.argv.clone();
-            let mut parsed = parse_options(argv_for_options(&pos), &prof.options);
+            let mut parsed = parse_part_options(part, prof);
             if analyzer == AnalyzerId::ExportV1 {
                 // Extracted declaration assignments precede the remaining
                 // operands. Merge their known destinations before the analyzer
@@ -204,8 +203,7 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
                 continue;
             };
             let prof = &config.profiles()[pi];
-            let pos: Vec<ArgToken> = part.argv.clone();
-            let parsed = parse_options(argv_for_options(&pos), &prof.options);
+            let parsed = parse_part_options(part, prof);
             let unsupported_option_value = parsed.occurrences.iter().any(|o| {
                 o.values
                     .iter()
@@ -701,10 +699,17 @@ fn occurred_canonicals(parsed: &ParsedOptions) -> Vec<String> {
 
 // ── Graph helpers ───────────────────────────────────────────────────────────
 
-/// Option parsing starts after the executable head token. Empty argv keeps
-/// the (empty) whole list.
-fn argv_for_options(argv: &[ArgToken]) -> &[ArgToken] {
-    if argv.is_empty() { argv } else { &argv[1..] }
+fn parse_part_options(part: &Part, profile: &Profile) -> ParsedOptions {
+    if let Some(script_index) = part.bash_script_index {
+        // Extraction recognized either a bare script operand or a single
+        // preceding `--`. Every word starting at the script is positional
+        // for Bash; only the child interprets options intended for the script.
+        return ParsedOptions {
+            positionals: part.argv[script_index..].to_vec(),
+            ..ParsedOptions::default()
+        };
+    }
+    parse_options(part.argv.get(1..).unwrap_or_default(), &profile.options)
 }
 
 fn select_profile_index(config: &Config, part: &Part) -> Option<usize> {
@@ -719,6 +724,8 @@ fn select_profile_index(config: &Config, part: &Part) -> Option<usize> {
 }
 
 fn dead_part(part: &Part) -> bool {
+    // Assignment-only segments can affect later shell startup. Without a
+    // modeled shell-state transition they must retain their default ask.
     part.argv.is_empty() && part.redirects.is_empty() && part.assigns.is_empty()
 }
 

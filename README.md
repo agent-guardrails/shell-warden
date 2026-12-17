@@ -156,6 +156,29 @@ review them when adding a spelling rather than assuming typed-deny equivalence.
 See [`examples/configs/executable-spellings.jsonc`](examples/configs/executable-spellings.jsonc)
 and [`CHANGELOG.md`](CHANGELOG.md) for the breaking contract changes.
 
+### Bash script operands
+
+`bash /absolute/script.sh ARGS...` and `bash -- /absolute/script.sh ARGS...`
+require independent allows for the exact Bash executable spelling and the
+script's exact normalized absolute path. The Bash rule covers the path and
+following words as positionals and the script as a nested wrapper child. The
+script rule covers its own arguments, options and redirects. `-c` after the
+path is not an interpreter flag. A `--` after the path remains opaque: Bash
+passes it to the script, but a generic script profile could consume it as
+an option boundary. See the [two-profile configuration fixture](tests/config_v4/valid/bash-script.json)
+for an exact `list-items 123` opt-in.
+
+`bash -c STRING` and `sh -c STRING` still expose literal command-string
+children. A visible prefix assignment reaching either interpreter makes its
+parent opaque even if an allow rule covers the assignment. `env` utility
+assignments remain unsupported on the `env` parent. Unsupported startup flags,
+stdin mode and trailing `-c` positional bindings also remain opaque.
+
+The checker does not open or audit script contents, verify file identity, or
+observe the represented command's ambient environment. These checks cover
+observed shell text and wrapper evidence, not unknown inherited shell state.
+Tracking: https://github.com/agent-guardrails/shell-warden/issues/74.
+
 ## Tests
 
 `cargo test` runs unit + scenario-golden suites; `cargo fmt --check` and
