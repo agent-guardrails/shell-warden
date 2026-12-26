@@ -342,6 +342,61 @@ fn script_side_dashdash_keeps_an_opaque_parent_and_restrictive_child() {
 }
 
 #[test]
+fn non_exact_bash_and_script_arguments_preserve_script_delimiter_opacity() {
+    let mut config = policy();
+    let bash_rules = config["profiles"][0]["rules"].as_array_mut().unwrap();
+    bash_rules.remove(0); // Keep only the file-execution rule.
+    bash_rules[0]["match"]["arguments"] =
+        json!({"prefix": [SCRIPT], "remainder": {"each": {"any": true}}});
+    // Exercise the mandatory evidence guard, not an explicit classification filter.
+    bash_rules[0]["match"]
+        .as_object_mut()
+        .unwrap()
+        .remove("classification");
+    config["profiles"][1]["rules"][0]["match"]["arguments"] =
+        json!({"prefix": [], "remainder": {"each": {"any": true}}});
+
+    for raw in [
+        "bash /opt/tools/service-cli.sh list-items 456 extra ''",
+        "bash -- /opt/tools/service-cli.sh list-items 456 extra ''",
+    ] {
+        let result = outcome(&config, raw, "allow");
+
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["qualified"],
+            json!(["bash-script-allow", "script-allow"]),
+            "{raw}: {result}"
+        );
+    }
+
+    for raw in [
+        "bash /opt/tools/service-cli.sh -- list-items 456 extra ''",
+        "bash /opt/tools/service-cli.sh list-items 456 extra '' --",
+        "bash -- /opt/tools/service-cli.sh -- list-items 456 extra ''",
+    ] {
+        let result = outcome(&config, raw, "ask");
+
+        assert_eq!(result["facts"]["evidence"], "opaque", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["selectedProfiles"],
+            json!(["bash", "script"]),
+            "{raw}: {result}"
+        );
+        assert_eq!(
+            result["facts"]["qualified"],
+            json!(["script-allow"]),
+            "{raw}: {result}"
+        );
+        assert_eq!(
+            result["facts"]["rejected"],
+            json!([{"ruleId": "bash-script-allow", "reasons": ["allow-evidence-not-complete"]}]),
+            "{raw}: {result}"
+        );
+    }
+}
+
+#[test]
 fn quotes_and_escapes_do_not_erase_script_arguments() {
     let mut config = policy();
     config["profiles"][0]["rules"][1]["match"]["arguments"] =
