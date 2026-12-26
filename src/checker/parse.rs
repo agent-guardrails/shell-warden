@@ -242,11 +242,11 @@ fn scan_chars(_raw: &str, chars: &[char]) -> Option<ScanResult> {
         let c = chars[i];
         // Keep source aligned with the word scanner: other whitespace is
         // literal word content, not a separator that may be skipped.
-        if cur_source_start.is_none() && !matches!(c, ' ' | '\t' | '\r' | '\n') {
+        if cur_source_start.is_none() && !matches!(c, ' ' | '\t' | '\n') {
             cur_source_start = Some(i);
         }
         match c {
-            ' ' | '\t' | '\r' => {
+            ' ' | '\t' => {
                 finish_token!(TokKind::Word);
                 i += 1;
             }
@@ -258,12 +258,16 @@ fn scan_chars(_raw: &str, chars: &[char]) -> Option<ScanResult> {
                 i += 1;
             }
             '#' if cur_text.is_empty() && !cur_quoted => {
-                // comment: the rest of the input is decoration
+                // A comment ends at the newline, not at the end of the command.
                 finish_token!(TokKind::Word);
                 trailing_empty = false;
                 new_segment!(i);
-                i = n;
-                break;
+                let Some(newline) = (i + 1..n).find(|&j| chars[j] == '\n') else {
+                    break;
+                };
+                pending_sep = Some(Operator::Semi);
+                seg_start = newline + 1;
+                i = seg_start;
             }
             '\'' => {
                 cur_quoted = true;
@@ -807,7 +811,7 @@ fn read_target(chars: &[char], i: usize) -> (Option<Tok>, usize) {
             '<' | '>' if chars.get(j + 1) == Some(&'(') => {
                 j = (find_balanced(chars, j + 1, '(', ')') + 1).min(n);
             }
-            ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '<' | '>' | '(' | ')' => break,
+            ' ' | '\t' | '\n' | ';' | '|' | '&' | '<' | '>' | '(' | ')' => break,
             _ => j += 1,
         }
     }
@@ -852,7 +856,7 @@ mod tests {
     #[test]
     fn source_keeps_non_separator_whitespace_at_the_start_of_a_word() {
         for leading in [
-            '\u{a0}', '\u{2003}', '\u{2028}', '\u{202f}', '\u{3000}', '\u{b}', '\u{c}',
+            '\u{a0}', '\u{2003}', '\u{2028}', '\u{202f}', '\u{3000}', '\u{b}', '\u{c}', '\r',
         ] {
             for assignment in ["CACHE=/tmp", "CACHE=$HOME", "CACHE=\"$HOME\""] {
                 let source = format!("{leading}{assignment}");
@@ -862,7 +866,7 @@ mod tests {
                 assert!(token.assignment_parameter().is_none(), "{source:?}");
             }
         }
-        for separator in [' ', '\t', '\r', '\n'] {
+        for separator in [' ', '\t', '\n'] {
             let result = scan(&format!("{separator}CACHE=$HOME"));
             let token = result
                 .segments

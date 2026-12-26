@@ -1450,6 +1450,7 @@ fn argv_exact_cannot_cover_a_parameter_word_even_with_an_independent_name_grant(
 fn bash_noexec_recognizes_only_the_literal_script_file_forms() {
     let config = invocation_policy(vec![bash_noexec_profile(&[
         ("check.sh", &["-n", "check.sh"]),
+        ("/opt/scripts/check.sh", &["-n", "/opt/scripts/check.sh"]),
         ("space name.sh", &["-n", "--", "space name.sh"]),
         ("-c", &["-n", "--", "-c"]),
         ("+n", &["-n", "--", "+n"]),
@@ -1457,6 +1458,7 @@ fn bash_noexec_recognizes_only_the_literal_script_file_forms() {
 
     for raw in [
         "bash -n check.sh",
+        "bash -n /opt/scripts/check.sh",
         "bash '-n' 'check.sh'",
         r"bash -n -- space\ name.sh",
         "bash -n -- 'space name.sh'",
@@ -1608,6 +1610,21 @@ fn bash_noexec_exact_argv_does_not_replace_ordinary_coverage() {
 }
 
 #[test]
+fn bash_noexec_allows_a_completely_covered_literal_assignment() {
+    let mut bash = bash_noexec_profile(&[("check.sh", &["-n", "check.sh"])]);
+    bash["rules"][0]["match"]["environment"] = json!({"all": [
+        {"name": "MODE", "value": {"oneOf": ["test"]}, "prefix": true, "occurrence": "all"}
+    ]});
+    let config = invocation_policy(vec![bash]);
+
+    let result = invocation_result(&config, "MODE=test bash -n check.sh");
+
+    assert_eq!(result["verdict"], "allow", "{result}");
+    assert_eq!(result["facts"]["evidence"], "complete", "{result}");
+    assert_eq!(result["ruleId"], "syntax-check:check.sh", "{result}");
+}
+
+#[test]
 fn bash_noexec_requires_complete_current_observations_and_preserves_invalidity() {
     let config = invocation_policy(vec![bash_noexec_profile(&[(
         "check.sh",
@@ -1691,20 +1708,22 @@ fn bash_c_parent_observes_effective_child_classification_and_inherited_obligatio
         "{result}"
     );
 
-    for (raw, reason) in [
+    for (raw, evidence, reason) in [
         (
             "INPUT=literal /opt/bash -c 'bash -n check.sh'",
+            "opaque",
             "allow-coverage-missing",
         ),
         (
             "/opt/bash -c 'bash -n check.sh' > /repo/out",
+            "complete",
             "redirect-policy-uncovered",
         ),
     ] {
         let result = invocation_result(&config, raw);
 
         assert_eq!(result["verdict"], "ask", "{raw}: {result}");
-        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], evidence, "{raw}: {result}");
         assert!(
             result["facts"]["rejected"]
                 .as_array()

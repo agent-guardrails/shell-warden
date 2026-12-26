@@ -356,7 +356,7 @@ fn declarations_keep_destination_kind_and_fact_coverage() {
 }
 
 #[test]
-fn literal_scripts_use_the_same_values_and_retain_outer_coverage() {
+fn literal_command_strings_keep_child_grants_and_outer_redirects_but_block_startup_assignments() {
     fn with_shell_parent(mut config: Value) -> Value {
         let mut parent = config["profiles"][0].clone();
         parent["id"] = json!("shell");
@@ -388,12 +388,7 @@ fn literal_scripts_use_the_same_values_and_retain_outer_coverage() {
         assert_eq!(verdict(&missing_child_grant, &raw), "ask");
         let assignment = format!("CACHE=$HOME {head} -c 'ls'");
         let config = with_shell_parent(with_assignments());
-        assert_eq!(verdict(&config, &assignment), "allow");
-        for profile in [0, 1] {
-            let mut missing_grant = config.clone();
-            missing_grant["profiles"][profile]["rules"][0]["expansions"] = json!({});
-            assert_eq!(verdict(&missing_grant, &assignment), "ask");
-        }
+        assert_eq!(verdict(&config, &assignment), "ask", "{assignment}");
     }
     assert_eq!(
         verdict(
@@ -407,14 +402,7 @@ fn literal_scripts_use_the_same_values_and_retain_outer_coverage() {
             &with_shell_parent(with_assignments()),
             "CACHE=/public bash -c 'ls -- \"$HOME\"'"
         ),
-        "allow"
-    );
-    assert_eq!(
-        verdict(
-            &with_shell_parent(with_assignments()),
-            "CACHE=$HOME bash -c 'ls'"
-        ),
-        "allow"
+        "ask"
     );
     assert_eq!(verdict(&policy(), "bash -c 'ls' > \"$HOME\""), "ask");
     assert_eq!(

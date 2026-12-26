@@ -949,6 +949,10 @@
       "path": "invalid/invocation-mode-value-noexec.json",
       "valid": false,
       "schemaValid": true
+    },
+    {
+      "path": "valid/bash-script.json",
+      "valid": true
     }
   ]
 }
