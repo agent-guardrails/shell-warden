@@ -13,8 +13,8 @@ no long-lived process.
 - **Policy**: config **v4** — command profiles (per-executable
   option grammar + typed-evidence rules). An `allow` is a full coverage proof;
   every emitted vote reduces by the fixed lattice `deny > ask > allow`. See the
-  accepted design `agent-guardrails/docs/design/shell-warden-config-v2.md` and
-  the normative specs in `agent-guardrails/docs/spec/shell-warden/`.
+  normative configuration contract in
+  `agent-guardrails/docs/spec/shell-warden/06-engine-config.md`.
 
 - **Examples & policy tooling**: `examples/configs/` —
   `shell-warden.example.jsonc` (reference policy, exercised by the golden
@@ -38,10 +38,7 @@ Verify its SHA-256 against that file before extracting the top-level
 
 Pair this release with
 [@agent-guardrails/opencode-shell-warden-hook 0.4.0](https://github.com/agent-guardrails/opencode-shell-warden-hook/releases/tag/v0.4.0).
-Upgrading from checker 0.7.0 does not require a new hook release, but existing
-configuration v3 files are rejected. Prepare v4 policies and review the
-[breaking changes](CHANGELOG.md), especially whole-list `arguments.exact` matching.
-There is no built-in migrator or legacy configuration compatibility mode.
+Prepare v4 policies with whole-list `arguments.exact` matching.
 Validate the complete policy set and verify intended command decisions as
 described in [Configuration v4 policies](#configuration-v4-policies) before
 activation. A Homebrew tap may still select an older release; verify its version

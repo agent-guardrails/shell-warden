@@ -1,5 +1,5 @@
-// Parsing: tokenizer and classification (07 §§7.2–7.4 + design/shell-warden-
-// config-v2.md §Parsing, parts, and evidence states).
+// Parsing: tokenizer and classification (spec/shell-warden/07-command-parsing.md
+// §§7.2–7.4: parsing, parts, and evidence states).
 //
 // One scanner turns raw command text into segments per operator. Segments
 // carry decoded literal tokens, redirect records (operator + source FD +

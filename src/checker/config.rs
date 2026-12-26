@@ -1,8 +1,6 @@
 // Config loader + semantic validation (06 §6.1–6.3, contextual parameters in
 // 12-contextual-parameters.md, and v4 selectors in 13-bounded-symbolic-paths.md).
-// Retaining the original
-// design, design/shell-warden-config-v2.md §Draft closed schema outline and
-// validation): strict, fail-closed. Invalid ⇒ error (bin exits 2 with the
+// Validation is strict and fail-closed. Invalid ⇒ error (bin exits 2 with the
 // message on stderr) — never fall back to defaults.
 //
 // Semantic validation covers: version, closed catalogs (analyzers, facts,
@@ -875,6 +873,12 @@ fn validate_profile(
                 profile.id
             ));
         };
+        if profile.invocation_mode == Some(InvocationMode::BashNoexecV1) && name != "bash" {
+            return Err(format!(
+                "profile \"{}\": bash-noexec-v1 requires Bash executable spellings",
+                profile.id
+            ));
+        }
         // export models a shell builtin, never an external executable path,
         // even when a profile requests generic analysis.
         if name == "export" && spelling != "export" {
@@ -1001,6 +1005,18 @@ fn validate_profile(
                 analyzer.id()
             ));
         }
+    }
+
+    if profile.invocation_mode == Some(InvocationMode::BashNoexecV1)
+        && !profile
+            .options
+            .values()
+            .any(|spec| spec.arity == 0 && spec.aliases.iter().any(|alias| alias == "-n"))
+    {
+        return Err(format!(
+            "profile \"{}\": bash-noexec-v1 requires a zero-arity -n option",
+            profile.id
+        ));
     }
 
     // ── analyzer + fact catalog closure ──
@@ -1234,6 +1250,9 @@ fn validate_override(
 
 /// Ordinary match shape validations shared by ask/deny rules and hints.
 fn validate_ordinary_match_shape(m: &Match) -> Result<(), String> {
+    if m.argv.is_some() {
+        return Err("match.argv is allow-only".to_string());
+    }
     if let Some(a) = &m.arguments {
         if a.exact.is_some() && a.prefix.is_some() {
             return Err("arguments.exact and arguments.prefix are mutually exclusive".to_string());
@@ -1816,6 +1835,46 @@ fn validate_ask_deny_match(rule: &Rule, profile: &Profile) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allow_argv_requires_an_object_with_one_string_array() {
+        let mut policy = serde_json::json!({
+            "version": 4,
+            "defaults": {"action": "ask", "redirectPolicy": "no-redirects"},
+            "redirectPolicies": {
+                "no-redirects": {"redirects": {"none": true}, "paths": {"none": true}}
+            },
+            "profiles": [{
+                "id": "tool", "executables": ["tool"],
+                "rules": [{
+                    "id": "allow", "action": "allow",
+                    "match": {
+                        "arguments": {"exact": ["operand"]}, "options": {"none": true},
+                        "environment": {"none": true}, "paths": {"none": true},
+                        "facts": {"none": true}, "nestedParts": {"none": true},
+                        "argv": {"exact": ["operand"]}
+                    }
+                }]
+            }]
+        });
+        load_str(&policy.to_string()).expect("baseline allow with a named argv object");
+
+        for (invalid, detail) in [
+            (serde_json::json!([["operand"]]), "expected an argv object"),
+            (serde_json::json!({}), "missing field `exact`"),
+            (
+                serde_json::json!({"exact": [], "extra": true}),
+                "unknown field `extra`",
+            ),
+            (serde_json::json!({"exact": [1]}), "expected a string"),
+            (serde_json::json!({"exact": null}), "null is not allowed"),
+        ] {
+            policy["profiles"][0]["rules"][0]["match"]["argv"] = invalid.clone();
+            let error = load_str(&policy.to_string()).unwrap_err();
+
+            assert!(error.contains(detail), "argv={invalid}: {error}");
+        }
+    }
 
     /// Duplicated keys must never collapse to last-wins semantics: the first
     /// key restricts the remainder to /repo/safe, the second would relax it

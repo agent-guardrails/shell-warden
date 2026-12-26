@@ -1,0 +1,72 @@
+{
+  "version": 4,
+  "defaults": {
+    "action": "ask",
+    "redirectPolicy": "none"
+  },
+  "redirectPolicies": {
+    "none": {
+      "redirects": {
+        "none": true
+      },
+      "paths": {
+        "none": true
+      }
+    }
+  },
+  "profiles": [
+    {
+      "id": "bash",
+      "executables": [
+        "bash",
+        "/bin/bash"
+      ],
+      "options": {
+        "noexec": {
+          "aliases": [
+            "-n"
+          ],
+          "arity": 0
+        }
+      },
+      "analyzer": "generic-v1",
+      "pathSources": [],
+      "rules": [
+        {
+          "id": "allow",
+          "action": "allow",
+          "match": {
+            "classification": "complete",
+            "arguments": {
+              "exact": [
+                "script.sh"
+              ]
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "noexec",
+                  "required": true,
+                  "repeatable": false
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "paths": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        }
+      ],
+      "invocationMode": "bash-noexec-v1"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
-// Decision pipeline v3 (spec/shell-warden/12-contextual-parameters.md plus
-// design/shell-warden-config-v2.md §Lattice reduction
-// and fallback hints + §Action-sensitive matching and emitted votes):
+// Configuration v4 decision pipeline (spec/shell-warden/08-request-processing.md
+// and 12-contextual-parameters.md): lattice reduction, fallback hints,
+// action-sensitive matching and emitted votes.
 //
 //   raw shell text
 //     → shell parse + recursive executable-part extraction (split.rs)
@@ -22,8 +22,8 @@ use super::config::Config;
 use super::evidence::{ArgToken, EvidenceState, Part, reason};
 
 use super::grammar::{
-    AnalyzerId, OverrideMode, PathCoverage, Profile, RedirectCoverage, RedirectEntry,
-    RedirectPolicy, RedirectPolicyOverride, Relation, Rule, VerdictKind,
+    AnalyzerId, InvocationMode, OverrideMode, PathCoverage, Profile, RedirectCoverage,
+    RedirectEntry, RedirectPolicy, RedirectPolicyOverride, Relation, Rule, VerdictKind,
 };
 use super::letter::{Command, Letter};
 use super::matcher::{
@@ -242,6 +242,13 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
                         .occurrences
                         .iter()
                         .any(|o| o.values.iter().any(|v| !v.resolvable)));
+            // Extraction leaves candidates opaque. Recheck observations here:
+            // bash -c can add assignments and redirects after extracting a child.
+            let bash_noexec = prof.invocation_mode == Some(InvocationMode::BashNoexecV1)
+                && part.bash_noexec_candidate
+                && part.state == EvidenceState::Opaque(reason::OPAQUE_EXPANSION)
+                && super::split::observations_state(&part.assigns, &part.argv, &part.redirects)
+                    == EvidenceState::Complete;
             let state = if matches!(part.state, EvidenceState::Invalid(_)) {
                 part.state
             } else if parsed.invalid_reasons.is_empty() {
@@ -253,6 +260,8 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
                     || unmodeled_sed_operand
                 {
                     EvidenceState::Opaque(reason::OPAQUE_EXPANSION)
+                } else if bash_noexec {
+                    EvidenceState::Complete
                 } else {
                     part.state
                 }
@@ -274,7 +283,6 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
                 &graph.parts[i],
                 prof,
                 &parsed,
-                state,
                 nested,
                 cwd.as_str(),
                 &mut diag,
@@ -410,14 +418,13 @@ fn evaluate_part_rules(
     part: &Part,
     prof: &Profile,
     parsed: &ParsedOptions,
-    state: EvidenceState,
     nested: Vec<NestedResult>,
     cwd: &str,
     diag: &mut CmdDiag,
 ) -> PartOutcome {
     let canonical = canonical_view(parsed);
     let positionals: Vec<ArgToken> = parsed.positionals.clone();
-    let path_coords = path_coordinates(prof, parsed, part, state);
+    let path_coords = path_coordinates(prof, parsed, part, part.state);
     let ctx = PartFacts {
         option_parameters: parsed
             .occurrences
@@ -465,7 +472,7 @@ fn evaluate_part_rules(
                 if rule
                     .r#match
                     .classification
-                    .is_some_and(|c| c != super::matcher::state_class(state))
+                    .is_some_and(|c| c != super::matcher::state_class(part.state))
                 {
                     continue;
                 }

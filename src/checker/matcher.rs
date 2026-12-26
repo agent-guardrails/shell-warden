@@ -1,5 +1,5 @@
-// Action-sensitive matching (design/shell-warden-config-v2.md §Action-sensitive
-// matching and emitted votes + §Lattice reduction):
+// Action-sensitive matching (spec/shell-warden/06-engine-config.md and
+// 08-request-processing.md: coverage, emitted votes and lattice reduction):
 //
 //   ask/deny — `match` asks whether its supplied predicates hold; predicates
 //              may be existential or conjunctive and need not account for
@@ -969,6 +969,14 @@ pub fn allow_covers(
     if !ctx.part.state.can_allow() {
         failures.push(CoverageCode::AllowEvidenceNotComplete);
         return Err(failures);
+    }
+    if let Some(argv) = &m.argv {
+        let actual = ctx.part.argv.get(1..).unwrap_or_default();
+        if let Err(code) = exact_covers_args(&argv.exact, actual) {
+            failures.push(code);
+        }
+    } else if ctx.part.requires_exact_argv() {
+        failures.push(CoverageCode::AllowCoverageMissing);
     }
     if m.classification
         .is_some_and(|c| c != state_class(ctx.part.state))
