@@ -342,6 +342,118 @@ fn script_side_dashdash_keeps_an_opaque_parent_and_restrictive_child() {
 }
 
 #[test]
+fn bounded_non_exact_arguments_require_independent_parent_and_child_coverage() {
+    let mut config = policy();
+    let bash_rules = config["profiles"][0]["rules"].as_array_mut().unwrap();
+    bash_rules.remove(0); // Keep only the file-execution rule.
+    bash_rules[0]["match"]["arguments"] = json!({
+        "prefix": [SCRIPT, "list-items"],
+        "remainder": {"each": {"oneOf": ["123", "456"]}}
+    });
+    config["profiles"][1]["rules"][0]["match"]["arguments"] = json!({
+        "prefix": ["list-items"], "remainder": {"each": {"oneOf": ["123", "789"]}}
+    });
+
+    for raw in [
+        INVOCATION,
+        "bash -- /opt/tools/service-cli.sh list-items 123 123",
+    ] {
+        let result = outcome(&config, raw, "allow");
+
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["qualified"],
+            json!(["bash-script-allow", "script-allow"]),
+            "{raw}: {result}"
+        );
+    }
+
+    for (arguments, qualified, rejected) in [
+        (
+            "123 789",
+            json!(["script-allow"]),
+            json!([{"ruleId": "bash-script-allow", "reasons": ["remainder-uncovered"]}]),
+        ),
+        (
+            "123 456",
+            json!([]),
+            json!([
+                {"ruleId": "bash-script-allow", "reasons": ["allow-coverage-missing"]},
+                {"ruleId": "script-allow", "reasons": ["remainder-uncovered"]}
+            ]),
+        ),
+        (
+            "123 999",
+            json!([]),
+            json!([
+                {"ruleId": "bash-script-allow", "reasons": ["allow-coverage-missing", "remainder-uncovered"]},
+                {"ruleId": "script-allow", "reasons": ["remainder-uncovered"]}
+            ]),
+        ),
+    ] {
+        let raw = format!("bash {SCRIPT} list-items {arguments}");
+        let result = outcome(&config, &raw, "ask");
+
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["selectedProfiles"],
+            json!(["bash", "script"]),
+            "{raw}: {result}"
+        );
+        assert_eq!(result["facts"]["qualified"], qualified, "{raw}: {result}");
+        assert_eq!(result["facts"]["rejected"], rejected, "{raw}: {result}");
+    }
+}
+
+#[test]
+fn non_exact_parent_cannot_authorize_script_after_child_allow_is_removed() {
+    let mut config = policy();
+    let bash_rules = config["profiles"][0]["rules"].as_array_mut().unwrap();
+    bash_rules.remove(0); // Keep only the file-execution rule.
+    bash_rules[0]["match"]["arguments"] = json!({
+        "prefix": [SCRIPT, "list-items"],
+        "remainder": {"each": {"oneOf": ["123", "456"]}}
+    });
+    config["profiles"][1]["rules"][0]["match"]["arguments"] = json!({
+        "prefix": ["list-items"], "remainder": {"each": {"oneOf": ["123", "456"]}}
+    });
+
+    for raw in [
+        INVOCATION,
+        "bash -- /opt/tools/service-cli.sh list-items 123 456",
+    ] {
+        let allowed = outcome(&config, raw, "allow");
+        assert_eq!(
+            allowed["facts"]["qualified"],
+            json!(["bash-script-allow", "script-allow"]),
+            "{raw}: {allowed}"
+        );
+
+        let mut without_child_allow = config.clone();
+        without_child_allow["profiles"][1]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+
+        let result = outcome(&without_child_allow, raw, "ask");
+
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["selectedProfiles"],
+            json!(["bash", "script"]),
+            "{raw}: {result}"
+        );
+        assert_eq!(result["facts"]["qualified"], json!([]), "{raw}: {result}");
+        assert_eq!(result["facts"]["votes"], json!([]), "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["rejected"],
+            json!([{"ruleId": "bash-script-allow", "reasons": ["allow-coverage-missing"]}]),
+            "{raw}: {result}"
+        );
+    }
+}
+
+#[test]
 fn non_exact_bash_and_script_arguments_preserve_script_delimiter_opacity() {
     let mut config = policy();
     let bash_rules = config["profiles"][0]["rules"].as_array_mut().unwrap();
