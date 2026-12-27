@@ -345,6 +345,54 @@ fn profiles_executables_defaults_and_redirect_conflicts_name_both_sources() {
 }
 
 #[test]
+fn assembled_precheck_ids_and_budgets_are_validated_across_all_files() {
+    let f = Files::new();
+    let checks = |entries: &[(&str, u32)]| {
+        let mut config = policy(vec![]);
+        config["preChecks"] = json!(
+            entries
+                .iter()
+                .map(|(id, timeout_ms)| json!({
+                    "id": id, "command": ["/trusted/check"], "timeoutMs": timeout_ms,
+                    "message": "Check failed."
+                }))
+                .collect::<Vec<_>>()
+        );
+        config
+    };
+    let a = checks(&[("a", 900), ("b", 100)]);
+
+    conflict(&f, &a, &a, "preCheck id \"a\"");
+    conflict(
+        &f,
+        &a,
+        &checks(&[("c", 900), ("d", 101)]),
+        "preChecks total timeoutMs 2001 exceeds cap 2000",
+    );
+    conflict(
+        &f,
+        &checks(&[("a", 100), ("b", 100), ("c", 100), ("d", 100)]),
+        &checks(&[("e", 100), ("f", 100), ("g", 100), ("h", 100), ("i", 100)]),
+        "preChecks count 9 exceeds cap 8",
+    );
+
+    let first = f.write("first-at-boundary", &a);
+    let second = f.write("second-at-boundary", &checks(&[("c", 1000)]));
+    let output = f
+        .cli()
+        .arg("--validate-config")
+        .arg("--config")
+        .arg(first)
+        .arg("--config")
+        .arg(second)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
 fn distinct_redirect_names_are_unioned_without_replacing_definitions() {
     let f = Files::new();
     let a = f.write("a", &policy(vec![]));

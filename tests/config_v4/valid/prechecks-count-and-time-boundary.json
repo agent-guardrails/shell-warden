@@ -1,0 +1,147 @@
+{
+  "version": 4,
+  "defaults": {
+    "action": "ask",
+    "redirectPolicy": "none"
+  },
+  "redirectPolicies": {
+    "none": {
+      "redirects": {
+        "none": true
+      },
+      "paths": {
+        "none": true
+      }
+    }
+  },
+  "profiles": [
+    {
+      "id": "ls",
+      "executables": [
+        "ls"
+      ],
+      "options": {},
+      "analyzer": "generic-v1",
+      "pathSources": [
+        {
+          "argument": {
+            "index": 0,
+            "remainder": true
+          }
+        }
+      ],
+      "rules": [
+        {
+          "id": "allow",
+          "action": "allow",
+          "expansions": {
+            "arguments": [
+              "HOME"
+            ]
+          },
+          "match": {
+            "arguments": {
+              "prefix": [],
+              "remainder": {
+                "each": {
+                  "any": true
+                }
+              }
+            },
+            "options": {
+              "none": true
+            },
+            "environment": {
+              "none": true
+            },
+            "paths": {
+              "all": [
+                {
+                  "coordinate": {
+                    "argument": {
+                      "index": 0,
+                      "remainder": true
+                    }
+                  },
+                  "any": true
+                }
+              ]
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "preChecks": [
+    {
+      "id": "check-0",
+      "command": [
+        "/trusted/check"
+      ],
+      "timeoutMs": 250,
+      "message": "Required scope check did not pass."
+    },
+    {
+      "id": "check-1",
+      "command": [
+        "/trusted/check"
+      ],
+      "timeoutMs": 250,
+      "message": "Required scope check did not pass."
+    },
+    {
+      "id": "check-2",
+      "command": [
+        "/trusted/check"
+      ],
+      "timeoutMs": 250,
+      "message": "Required scope check did not pass."
+    },
+    {
+      "id": "check-3",
+      "command": [
+        "/trusted/check"
+      ],
+      "timeoutMs": 250,
+      "message": "Required scope check did not pass."
+    },
+    {
+      "id": "check-4",
+      "command": [
+        "/trusted/check"
+      ],
+      "timeoutMs": 250,
+      "message": "Required scope check did not pass."
+    },
+    {
+      "id": "check-5",
+      "command": [
+        "/trusted/check"
+      ],
+      "timeoutMs": 250,
+      "message": "Required scope check did not pass."
+    },
+    {
+      "id": "check-6",
+      "command": [
+        "/trusted/check"
+      ],
+      "timeoutMs": 250,
+      "message": "Required scope check did not pass."
+    },
+    {
+      "id": "check-7",
+      "command": [
+        "/trusted/check"
+      ],
+      "timeoutMs": 250,
+      "message": "Required scope check did not pass."
+    }
+  ]
+}

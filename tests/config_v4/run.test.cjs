@@ -22,6 +22,16 @@ test("normal configuration acceptance and rejection remain checked", () => {
   assert.doesNotThrow(() => assertResult(rejection(), invalid, invocationId))
 })
 
+test("validation-only fixtures require silence, not a policy verdict", () => {
+  const validation = { ...valid, validateOnly: true }
+  const output = { ...acceptance(), stdout: "" }
+
+  assert.doesNotThrow(() => assertResult(output, validation, invocationId))
+  assert.throws(() => assertResult(acceptance(), validation, invocationId))
+  assert.throws(() => assertResult({ ...output, stderr: "unexpected script output" }, validation, invocationId))
+  assert.throws(() => assertResult(output, valid, invocationId))
+})
+
 test("EPIPE requires independent evidence of the expected configuration rejection", () => {
   const output = { ...rejection(), error: error("EPIPE") }
   assert.doesNotThrow(() => assertResult(output, invalid, invocationId))

@@ -15,6 +15,11 @@ function assertResult(output, fixture, invocationId) {
   assert.equal(output.signal, null, fixture.path)
   assert.equal(output.status, fixture.valid ? 0 : 2, `${fixture.path}: ${output.stderr}`)
   if (fixture.valid) {
+    if (fixture.validateOnly) {
+      assert.equal(output.stdout, "", fixture.path)
+      assert.equal(output.stderr, "", fixture.path)
+      return
+    }
     const envelope = JSON.parse(output.stdout)
     assert.equal(envelope.protocol, "shell-warden.verdict.v3")
     assert.equal(envelope.result.invocationId, invocationId)
@@ -36,8 +41,10 @@ function main() {
     commands: [{ index: 0, raw: 'ls -- "$HOME"', cwd: "/repo" }],
   }
   for (const fixture of fixtures) {
-    const output = spawnSync(binary, ["--config", path.join(root, fixture.path)], {
-      encoding: "utf8", input: JSON.stringify(letter), timeout: 5000,
+    const args = [...(fixture.validateOnly ? ["--validate-config"] : []),
+      "--config", path.join(root, fixture.path)]
+    const output = spawnSync(binary, args, {
+      encoding: "utf8", input: fixture.validateOnly ? "" : JSON.stringify(letter), timeout: 5000,
     })
     assertResult(output, fixture, letter.invocation.id)
   }

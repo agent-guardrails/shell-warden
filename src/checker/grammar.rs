@@ -53,6 +53,8 @@ pub struct RawConfig {
     pub limits: Limits,
     pub redirect_policies: std::collections::BTreeMap<String, RedirectPolicy>,
     pub profiles: Vec<Profile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pre_checks: Vec<PreCheck>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -382,6 +384,15 @@ pub struct FactCoordinate {
 // helper declarations inside the markers.
 
 // shell-warden-config-grammar: begin
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PreCheck {
+    pub id: String,
+    pub command: Vec<String>,
+    pub timeout_ms: u32,
+    pub message: String,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -839,7 +850,6 @@ pub struct Profile {
     )]
     pub invocation_mode: Option<InvocationMode>,
     /// Canonical option ID → aliases + arity (+inline form permission).
-    #[serde(default)]
     pub options: std::collections::BTreeMap<String, OptionSpec>,
     /// Profiles declare which evidence coordinates may be treated as paths.
     #[serde(default)]

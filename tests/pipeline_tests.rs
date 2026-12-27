@@ -1426,7 +1426,7 @@ fn argv_exact_cannot_cover_a_parameter_word_even_with_an_independent_name_grant(
     let raw = r#"tool -- "$ITEM""#;
     let make_config = |allow| {
         invocation_policy(vec![
-            json!({"id": "tool", "executables": ["tool"], "rules": [allow]}),
+            json!({"id": "tool", "executables": ["tool"], "options": {}, "rules": [allow]}),
         ])
     };
     let legacy = invocation_result(&make_config(allow.clone()), raw);

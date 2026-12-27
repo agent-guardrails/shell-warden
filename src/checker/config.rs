@@ -16,7 +16,7 @@
 use super::analyzers;
 use super::grammar::*;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +44,9 @@ impl Config {
     }
     pub fn profiles(&self) -> &[Profile] {
         &self.raw.profiles
+    }
+    pub fn pre_checks(&self) -> &[PreCheck] {
+        &self.raw.pre_checks
     }
     pub fn profile(&self, id: &str) -> Option<&Profile> {
         self.raw.profiles.iter().find(|p| p.id == id)
@@ -156,6 +159,7 @@ pub fn load_paths(paths: &[PathBuf]) -> ConfigResult {
     let mut canonical_sources = BTreeMap::new();
     let mut profile_sources = BTreeMap::new();
     let mut executable_sources = BTreeMap::new();
+    let mut pre_check_sources = BTreeMap::new();
     let mut policy_sources: BTreeMap<String, &Path> = BTreeMap::new();
     let mut merged: Option<RawConfig> = None;
     let mut total_bytes = 0usize;
@@ -207,6 +211,11 @@ pub fn load_paths(paths: &[PathBuf]) -> ConfigResult {
                 }
             }
         }
+        for check in &raw.pre_checks {
+            if let Some(first) = pre_check_sources.insert(check.id.clone(), path) {
+                return Err(merge_conflict("preCheck id", &check.id, first, path));
+            }
+        }
         for (name, policy) in &raw.redirect_policies {
             if let Some(first) = policy_sources.get(name) {
                 if merged.as_ref().and_then(|m| m.redirect_policies.get(name)) != Some(policy) {
@@ -222,6 +231,7 @@ pub fn load_paths(paths: &[PathBuf]) -> ConfigResult {
         if let Some(all) = &mut merged {
             all.limits = minimum_limits(&all.limits, &raw.limits);
             all.profiles.extend(raw.profiles);
+            all.pre_checks.extend(raw.pre_checks);
             all.redirect_policies.extend(raw.redirect_policies);
         } else {
             merged = Some(raw);
@@ -275,6 +285,17 @@ pub fn load_str(text: &str) -> ConfigResult {
     let value =
         duplicate_free_value(&stripped).map_err(|e| format!("config invalid: JSON error: {e}"))?;
     reject_nulls(&value, "")?;
+    if !value.is_object() {
+        return Err("config invalid: schema: configuration must be an object".to_string());
+    }
+    if let Some(Value::Array(entries)) = value.get("preChecks")
+        && let Some(index) = entries.iter().position(|entry| !entry.is_object())
+    {
+        return Err(format!(
+            "config invalid: schema: preChecks[{index}] must be an object"
+        ));
+    }
+    reject_positional_structs(&value, &mut Vec::new())?;
     let limit = raw_limits_bytes(&value);
     if text.len() > limit as usize {
         return Err(format!(
@@ -309,6 +330,78 @@ fn reject_nulls(value: &Value, path: &str) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+enum WireStep<'a> {
+    Field(&'a str),
+    Item(usize),
+}
+
+/// Serde also accepts positional arrays for structs, including nested rule
+/// and option records. Reject those alternate encodings before typed decoding.
+/// The v4 wire has named collections, but never arrays inside array items.
+fn reject_positional_structs<'a>(
+    value: &'a Value,
+    path: &mut Vec<WireStep<'a>>,
+) -> Result<(), String> {
+    match value {
+        Value::Array(values) => {
+            if !is_wire_collection(path) {
+                let pointer = path
+                    .iter()
+                    .map(|step| match step {
+                        WireStep::Field(key) => key.replace('~', "~0").replace('/', "~1"),
+                        WireStep::Item(index) => index.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                return Err(format!(
+                    "config invalid: schema: array is not allowed at /{pointer}"
+                ));
+            }
+            for (index, item) in values.iter().enumerate() {
+                path.push(WireStep::Item(index));
+                reject_positional_structs(item, path)?;
+                path.pop();
+            }
+        }
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                path.push(WireStep::Field(key));
+                reject_positional_structs(field, path)?;
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn is_wire_collection(path: &[WireStep<'_>]) -> bool {
+    use WireStep::{Field, Item};
+    let [parent @ .., Field(key)] = path else {
+        return false;
+    };
+    // Map keys are user IDs, not collection field names (e.g. an option
+    // named "allowed" still has an object-valued option specification).
+    if matches!(
+        parent,
+        [Field("redirectPolicies")]
+            | [Field("profiles"), Item(_), Field("options")]
+            | [.., Field("match"), Field("options"), Field("values")]
+    ) {
+        return false;
+    }
+    match *key {
+        // Expansions declare variable names; match.arguments is a record.
+        "arguments" => matches!(parent, [.., Field("expansions")]),
+        "exact" | "prefix" => matches!(parent, [.., Field("match"), Field("arguments" | "argv")]),
+        "aliases" | "all" | "allowed" | "any" | "assignmentValues" | "absentAll" | "byPosition"
+        | "command" | "containsAny" | "executables" | "fallbackHints" | "oneOf"
+        | "optionValues" | "pathSources" | "policies" | "preChecks" | "presentAll"
+        | "presentAny" | "profiles" | "redirectTargets" | "rules" => true,
+        _ => false,
+    }
 }
 
 /// Build a `Value` from raw JSON text, rejecting duplicate object keys at any
@@ -497,6 +590,7 @@ fn validate(raw: RawConfig) -> Result<Config, String> {
             raw.version
         ));
     }
+    validate_pre_checks(&raw.pre_checks)?;
     let limits = raw.limits.clone();
     let caps = Limits::default();
     for (name, value, cap) in [
@@ -617,6 +711,57 @@ fn validate(raw: RawConfig) -> Result<Config, String> {
     // cross-check: every nestedParts profile reference resolves (already done
     // per rule against the profile set in validate_profile)
     Ok(cfg)
+}
+
+fn validate_pre_checks(checks: &[PreCheck]) -> Result<(), String> {
+    const MAX_COUNT: usize = 8;
+    const MAX_TOTAL_MS: u32 = 2000;
+    if checks.len() > MAX_COUNT {
+        return Err(format!(
+            "preChecks count {} exceeds cap {MAX_COUNT}",
+            checks.len()
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    let mut total_ms = 0;
+    for (index, check) in checks.iter().enumerate() {
+        let valid_id = matches!(
+            check.id.as_bytes(),
+            [first, rest @ ..] if first.is_ascii_alphanumeric() && rest.len() <= 63
+                && rest.iter().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+        );
+        if !valid_id {
+            return Err(format!(
+                "preChecks[{index}].id must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}"
+            ));
+        }
+        if !ids.insert(&check.id) {
+            return Err(format!("duplicate preCheck id \"{}\"", check.id));
+        }
+        let prefix = format!("preCheck \"{}\"", check.id);
+        if !(1..=32).contains(&check.command.len()) {
+            return Err(format!("{prefix} command must have 1..32 arguments"));
+        }
+        if !check.command[0].starts_with('/') {
+            return Err(format!("{prefix} command[0] must be absolute"));
+        }
+        if let Some(index) = check.command.iter().position(|arg| arg.contains('\0')) {
+            return Err(format!("{prefix} command[{index}] contains NUL"));
+        }
+        if !(100..=1000).contains(&check.timeout_ms) {
+            return Err(format!("{prefix} timeoutMs must be 100..1000"));
+        }
+        total_ms += check.timeout_ms;
+        if !(1..=512).contains(&check.message.chars().count()) {
+            return Err(format!("{prefix} message must have 1..512 characters"));
+        }
+    }
+    if total_ms > MAX_TOTAL_MS {
+        return Err(format!(
+            "preChecks total timeoutMs {total_ms} exceeds cap {MAX_TOTAL_MS}"
+        ));
+    }
+    Ok(())
 }
 
 /// Validate every closed selector surface and precompile each `re2-v1`
@@ -844,6 +989,17 @@ fn validate_profile(
 ) -> Result<(), String> {
     if profile.id.is_empty() || profile.id.len() > 128 {
         return Err(format!("profile id \"{}\" out of bounds", profile.id));
+    }
+    // Identifier uses ECMAScript \s: unlike Rust, it includes BOM (U+FEFF)
+    // and excludes NEL (U+0085).
+    if profile
+        .id
+        .contains(|c: char| (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}')
+    {
+        return Err(format!(
+            "profile id {:?} must not contain whitespace",
+            profile.id
+        ));
     }
     if !seen_id.insert(profile.id.clone()) {
         return Err(format!("duplicate profile id \"{}\"", profile.id));
@@ -1845,7 +2001,7 @@ mod tests {
                 "no-redirects": {"redirects": {"none": true}, "paths": {"none": true}}
             },
             "profiles": [{
-                "id": "tool", "executables": ["tool"],
+                "id": "tool", "executables": ["tool"], "options": {},
                 "rules": [{
                     "id": "allow", "action": "allow",
                     "match": {
@@ -1860,7 +2016,10 @@ mod tests {
         load_str(&policy.to_string()).expect("baseline allow with a named argv object");
 
         for (invalid, detail) in [
-            (serde_json::json!([["operand"]]), "expected an argv object"),
+            (
+                serde_json::json!([["operand"]]),
+                "array is not allowed at /profiles/0/rules/0/match/argv",
+            ),
             (serde_json::json!({}), "missing field `exact`"),
             (
                 serde_json::json!({"exact": [], "extra": true}),
@@ -2756,7 +2915,7 @@ mod tests {
         let bad_test = r#"{ "version": 4,
   "defaults": { "action": "ask", "redirectPolicy": "no-redirects" },
   "redirectPolicies": { "no-redirects": { "redirects": { "none": true }, "paths": { "none": true } } },
-  "profiles": [{ "id": "git", "executables": ["git"], "rules": [
+  "profiles": [{ "id": "git", "executables": ["git"], "options": {}, "rules": [
     { "id": "r", "action": "ask", "message": "redirects",
       "match": { "redirects": { "any": [{ "operator": ">", "sourceFd": "default", "targetKind": "literalPath", "occurrence": 0 }] } } }
   ] }] }"#;
@@ -2774,7 +2933,7 @@ mod tests {
   "version": 4,
   "defaults": {{ "action": "ask", "redirectPolicy": "no-redirects" }},
   "redirectPolicies": {{ "no-redirects": {{ "redirects": {{ "none": true }}, "paths": {{ "none": true }} }} }},
-  "profiles": [{{ "id": "git", "executables": ["git"], "rules": [
+  "profiles": [{{ "id": "git", "executables": ["git"], "options": {{}}, "rules": [
     {{ "id": "r", "action": "ask", "message": "redirects",
       "match": {{ "redirects": {{ "all": [{{ "operator": ">&", "sourceFd": 2, "targetKind": "fd", "occurrence": {occurrence} }}] }} }} }}
   ] }}]
