@@ -2,6 +2,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use serde_json::{Value, json};
+use shell_warden::checker::verdict::VerdictEnvelope;
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -10,7 +11,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const JSON_LIKE: &str = r#"{"protocol":"shell-warden.precheck.v1","decision":"deny"}"#;
+const JSON_LIKE: &str = r#"{"decision":"deny"}"#;
 const MESSAGE: &str = "Check did not pass. Use a bounded target.";
 const INVOCATION: &str = "message:call";
 
@@ -38,38 +39,18 @@ impl Files {
         }
     }
 
-    fn policy(&self, name: &str, checks: Vec<Value>) -> PathBuf {
-        let profiles = json!([{
-            "id": "tool", "executables": ["tool"], "options": {},
-            "rules": [
-                {"id": "danger", "action": "deny", "message": "Dangerous.",
-                 "match": {"arguments": {"exact": ["danger"]}}},
-                {"id": "safe", "action": "allow", "match": {
-                    "classification": "complete", "arguments": {"exact": []},
-                    "options": {"none": true}, "environment": {"none": true},
-                    "paths": {"none": true}, "facts": {"none": true},
-                    "nestedParts": {"none": true}
-                }}
-            ], "fallbackHints": [{"id": "hint", "message": "Not approved."}]
-        }]);
-        self.write_policy(name, profiles, checks)
+    fn policy(&self, name: &str, rules: Vec<Value>) -> PathBuf {
+        self.write_policy(name, vec![profile("tool", "tool", rules)])
     }
 
-    fn checks_only_policy(&self, name: &str, checks: Vec<Value>) -> PathBuf {
-        self.write_policy(name, json!([]), checks)
-    }
-
-    fn write_policy(&self, name: &str, profiles: Value, checks: Vec<Value>) -> PathBuf {
+    fn write_policy(&self, name: &str, profiles: Vec<Value>) -> PathBuf {
         let path = self.0.join(name);
-        let mut policy = json!({
+        let policy = json!({
             "version": 4,
             "defaults": {"action": "ask", "redirectPolicy": "none"},
             "redirectPolicies": {"none": {"redirects": {"none": true}, "paths": {"none": true}}},
             "profiles": profiles
         });
-        if !checks.is_empty() {
-            policy["preChecks"] = json!(checks);
-        }
         std::fs::write(&path, policy.to_string()).unwrap();
         path
     }
@@ -84,6 +65,18 @@ impl Drop for Files {
     }
 }
 
+fn profile(id: &str, executable: &str, rules: Vec<Value>) -> Value {
+    json!({"id": id, "executables": [executable], "options": {}, "rules": rules})
+}
+
+fn allow(id: &str, args: &[&str]) -> Value {
+    json!({"id": id, "action": "allow", "match": {
+        "classification": "complete", "arguments": {"exact": args},
+        "options": {"none": true}, "environment": {"none": true},
+        "paths": {"none": true}, "facts": {"none": true}, "nestedParts": {"none": true}
+    }})
+}
+
 fn letter(raw: &str) -> Value {
     json!({
         "version": 1,
@@ -94,7 +87,24 @@ fn letter(raw: &str) -> Value {
 }
 
 fn check(id: &str, command: &[&str], timeout_ms: u32) -> Value {
-    json!({"id": id, "command": command, "timeoutMs": timeout_ms, "message": MESSAGE})
+    let mut rule = allow(id, &[]);
+    rule["check"] = json!({"command": command, "timeoutMs": timeout_ms});
+    rule["message"] = json!(MESSAGE);
+    rule
+}
+
+fn marker(path: &Path) -> Value {
+    check(
+        "marker",
+        &[
+            "/bin/sh",
+            "-c",
+            r#"printf started > "$1"; exit 9"#,
+            "check",
+            path.to_str().unwrap(),
+        ],
+        500,
+    )
 }
 
 fn reply(id: &str, response: &str) -> Value {
@@ -140,39 +150,42 @@ fn invoke(paths: &[&Path], input: &Value) -> Output {
         .unwrap()
 }
 
-fn assert_failure(output: &Output, invocation: &str, check_id: &str, reason: &str, message: &str) {
-    let context = || {
-        format!(
-            "check={check_id}, expected={reason}, status={}, stdout={}, stderr={}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(512)]),
-            String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(512)])
-        )
-    };
-    assert_eq!(output.status.code(), Some(3), "{}", context());
-    assert!(output.stdout.is_empty(), "{}", context());
-    assert!(output.stderr.len() <= 8192, "{}", context());
-    let failure: Value =
-        serde_json::from_slice(&output.stderr).unwrap_or_else(|_| panic!("{}", context()));
-    assert_eq!(failure["reason"], reason, "{}", context());
+fn assert_denial(output: &Output, rule_id: &str, message: &str) {
+    let result = assert_verdict(output, "deny");
+    let command = &result["commands"][0];
+    assert_eq!(command["verdict"], "deny");
+    assert_eq!(command["ruleId"], rule_id);
+    assert_eq!(command["facts"]["matched"], json!([rule_id]));
+    assert_eq!(command["facts"]["qualified"], json!([]));
+    assert_eq!(command["facts"]["rejected"], json!([]));
     assert_eq!(
-        failure,
-        json!({
-            "protocol": "shell-warden.precheck-failure.v1",
-            "invocationId": invocation, "checkId": check_id, "reason": reason, "message": message
-        }),
-        "{}",
-        context()
+        command["facts"]["votes"],
+        json!([format!("deny:{rule_id}")])
     );
+    assert_eq!(result["message"], message);
 }
 
-fn assert_verdict(output: &Output, expected: &str) {
+fn assert_verdict(output: &Output, expected: &str) -> Value {
+    assert_verdict_for(output, INVOCATION, 1, expected)
+}
+
+fn assert_verdict_for(
+    output: &Output,
+    invocation: &str,
+    command_count: usize,
+    expected: &str,
+) -> Value {
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
+    let envelope: VerdictEnvelope = serde_json::from_slice(&output.stdout).unwrap();
     let verdict: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(verdict["protocol"], "shell-warden.verdict.v3");
-    assert_eq!(verdict["result"]["invocationId"], INVOCATION);
-    assert_eq!(verdict["result"]["verdict"], expected, "{verdict}");
+    envelope
+        .validate_against(invocation, command_count)
+        .unwrap_or_else(|e| panic!("{e}: {verdict}"));
+    let result = &verdict["result"];
+    assert_eq!(result["verdict"], expected, "{verdict}");
+    result.clone()
 }
 
 #[test]
@@ -182,7 +195,12 @@ fn zero_exit_ignores_json_looking_stdout() {
 
     let output = invoke(&[&config], &letter("tool"));
 
-    assert_verdict(&output, "allow");
+    let result = assert_verdict(&output, "allow");
+    assert!(result.get("message").is_none());
+    let command = &result["commands"][0];
+    assert_eq!(command["ruleId"], "status-only");
+    assert_eq!(command["facts"]["qualified"], json!(["status-only"]));
+    assert_eq!(command["facts"]["votes"], json!(["allow:status-only"]));
 }
 
 #[test]
@@ -202,24 +220,32 @@ fn nonzero_exit_publishes_stdout_instead_of_the_configured_fallback() {
 
     let output = invoke(&[&config], &letter("tool"));
 
-    assert_failure(
+    assert_denial(
         &output,
-        INVOCATION,
         "explain",
-        "nonzero-exit",
-        "Check explain failed (exit 7):\nSearch a narrower target.",
+        "Rule explain check failed (exit 7):\nSearch a narrower target.",
     );
 }
 
 #[test]
-fn all_pass_preserves_complete_ordinary_verdict_including_uncertainty() {
+fn successful_check_leaves_ordinary_verdict_and_failed_coverage_unchanged() {
     let files = Files::new();
-    let baseline = files.policy("baseline", vec![]);
-    let checked = files.policy("checked", vec![reply("passing", "ignored text")]);
+    let restriction = json!({"id": "danger", "action": "deny", "message": "Dangerous.",
+        "match": {"arguments": {"exact": ["danger"]}}});
+    let checked_rule = reply("safe", "ignored text");
+    let mut unchecked_rule = checked_rule.clone();
+    unchecked_rule
+        .as_object_mut()
+        .unwrap()
+        .remove("check")
+        .unwrap();
+    let baseline = files.policy("baseline", vec![unchecked_rule, restriction.clone()]);
+    let checked = files.policy("checked", vec![checked_rule, restriction]);
     for (raw, expected) in [
         ("tool", "allow"),
         ("unknown", "ask"),
         ("tool danger", "deny"),
+        ("tool uncovered", "ask"),
         ("tool $(unknown)", "ask"),
     ] {
         let input = letter(raw);
@@ -234,7 +260,39 @@ fn all_pass_preserves_complete_ordinary_verdict_including_uncertainty() {
 }
 
 #[test]
-fn check_receives_one_whole_letter_and_literal_argv_without_checker_context_inheritance() {
+fn successful_check_cannot_remove_an_uncertain_restriction() {
+    let files = Files::new();
+    let mut permit = reply("safe", "ignored");
+    permit["expansions"] = json!({"arguments": ["HOME"]});
+    permit["match"]
+        .as_object_mut()
+        .unwrap()
+        .remove("classification");
+    permit["match"]["arguments"] = json!({"prefix": [], "remainder": {"each": {"any": true}}});
+    let coordinate = json!({"argument": {"index": 0, "remainder": true}});
+    permit["match"]["paths"] = json!({"all": [{"coordinate": coordinate, "any": true}]});
+    let restriction = json!({"id": "restriction", "action": "deny", "match": {
+        "paths": {"any": [{"coordinate": coordinate, "within": "/secret"}]}
+    }});
+    let mut tool = profile("tool", "tool", vec![permit, restriction]);
+    tool["pathSources"] = json!([coordinate]);
+    let config = files.write_policy("config", vec![tool]);
+
+    let result = assert_verdict(&invoke(&[&config], &letter(r#"tool -- "$HOME""#)), "ask");
+
+    let command = &result["commands"][0];
+    assert!(command.get("ruleId").is_none());
+    assert_eq!(command["facts"]["votes"], json!(["allow:safe"]));
+    assert_eq!(
+        command["facts"]["uncertain"],
+        json!([{
+            "ruleId": "restriction", "predicates": ["/parts/0/match/paths/any/0"]
+        }])
+    );
+}
+
+#[test]
+fn check_receives_exact_command_context_and_literal_argv_without_checker_context_inheritance() {
     let files = Files::new();
     let request = files.0.join("request");
     let observations = files.0.join("observations");
@@ -247,7 +305,7 @@ fn check_receives_one_whole_letter_and_literal_argv_without_checker_context_inhe
                 "/bin/sh",
                 "-c",
                 r#"
-          /bin/cat >> "$1" || exit 1
+          /bin/cat > "$1" || exit 1
           printf '%s|%s|%s|%s' "$(/bin/pwd)" "${SW_TEST_INHERITED-unset}" "$3" "$4" >> "$2"
           printf '%s' "$5"
         "#,
@@ -261,22 +319,16 @@ fn check_receives_one_whole_letter_and_literal_argv_without_checker_context_inhe
             500,
         )],
     );
-    let mut input = letter("unknown && /usr/bin/env unknown | other");
-    input["commands"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"index": 1, "raw": "unknown 'a\nb'", "cwd": "/another-caller-cwd"}));
+    let raw = "  sh -c 'tool; tool' | unknown \"a;\\\"b\" \n";
+    let cwd = "/caller path\\\"/\nline";
+    let mut input = letter(raw);
+    input["commands"][0]["cwd"] = json!(cwd);
 
     let checked = invoke(&[&config], &input);
 
     assert_verdict(&checked, "ask");
     let data: Value = serde_json::from_slice(&std::fs::read(request).unwrap()).unwrap();
-    assert_eq!(
-        data,
-        json!({
-            "protocol": "shell-warden.precheck.v1", "cwdProvenance": "caller-supplied", "letter": input
-        })
-    );
+    assert_eq!(data, json!({"cwd": cwd, "command": raw}));
     assert_eq!(
         std::fs::read_to_string(observations).unwrap(),
         format!("/|unset|{literal}|")
@@ -284,10 +336,10 @@ fn check_receives_one_whole_letter_and_literal_argv_without_checker_context_inhe
 }
 
 #[test]
-fn checks_follow_file_order_and_stop_at_first_restriction() {
+fn selected_checks_run_in_canonical_order_once_per_command_across_parts_and_invocations() {
     let files = Files::new();
     let log = files.0.join("sequence");
-    let traced = |id, code| {
+    let traced = |id, marker, code| {
         check(
             id,
             &[
@@ -296,76 +348,200 @@ fn checks_follow_file_order_and_stop_at_first_restriction() {
                 r#"/bin/cat >/dev/null; printf '%s\n' "$2" >> "$1"; printf 'Narrow the search.'; exit "$3""#,
                 "trace",
                 log.to_str().unwrap(),
-                id,
+                marker,
                 code,
             ],
             350,
         )
     };
-    let first = files.policy("first", vec![traced("first", "0"), traced("second", "0")]);
-    let second = files.checks_only_policy(
-        "second",
-        vec![traced("stop", "9"), traced("unreached", "0")],
+    let alpha = profile("alpha", "peer", vec![traced("shared", "alpha:shared", "0")]);
+    let mut classification_excluded = traced("y-parameter", "omega:parameter-only", "7");
+    classification_excluded["match"]["classification"] = json!("parameter");
+    let mut not_covered = traced("z-last", "omega:uncovered", "8");
+    not_covered["match"]["arguments"]["exact"] = json!(["different"]);
+    let mut omega = profile(
+        "omega",
+        "tool",
+        vec![
+            not_covered,
+            traced("shared", "omega:shared", "9"),
+            classification_excluded,
+        ],
     );
-
-    let output = invoke(&[&first, &second], &letter("tool"));
-
-    assert_failure(
-        &output,
-        INVOCATION,
-        "stop",
-        "nonzero-exit",
-        "Check stop failed (exit 9):\nNarrow the search.",
+    let unused = profile(
+        "unused",
+        "unused",
+        vec![traced("unused", "should not run", "1")],
     );
+    let first = files.write_policy("first", vec![omega.clone(), unused.clone()]);
+    let second = files.write_policy("second", vec![alpha.clone()]);
+    omega["rules"].as_array_mut().unwrap().reverse();
+    let permuted = files.write_policy("permuted", vec![alpha, unused, omega]);
+    let mut input = letter("tool; peer; tool");
+    input["commands"].as_array_mut().unwrap().extend([
+        json!({"index": 1, "raw": "# tool peer unused", "cwd": "/repo"}),
+        json!({"index": 2, "raw": "peer", "cwd": "/other"}),
+    ]);
+
+    for paths in [
+        vec![first.as_path(), second.as_path()],
+        vec![second.as_path(), first.as_path()],
+        vec![permuted.as_path()],
+    ] {
+        std::fs::write(&log, "").unwrap();
+
+        let output = invoke(&paths, &input);
+
+        let result = assert_verdict_for(&output, INVOCATION, 3, "deny");
+        let commands = result["commands"].as_array().unwrap();
+        assert_eq!(commands.len(), 3);
+        assert_eq!(commands[0]["ruleId"], "shared");
+        assert_eq!(commands[0]["facts"]["matched"], json!(["shared", "z-last"]));
+        // The wire aggregates bare IDs; alpha's actual allow qualifies
+        // "shared" even though omega's same-named rule emitted deny.
+        assert_eq!(commands[0]["facts"]["qualified"], json!(["shared"]));
+        assert_eq!(
+            commands[0]["facts"]["votes"],
+            json!(["deny:shared", "allow:shared", "deny:shared"])
+        );
+        assert_eq!(
+            commands[0]["facts"]["rejected"],
+            json!([{
+                "ruleId": "z-last", "reasons": ["allow-coverage-missing"]
+            }])
+        );
+        assert_eq!(commands[1]["verdict"], "ask");
+        assert_eq!(commands[2]["verdict"], "allow");
+        assert_eq!(
+            result["message"],
+            "Rule shared check failed (exit 9):\nNarrow the search."
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "alpha:shared\nomega:shared\nomega:parameter-only\nomega:uncovered\nalpha:shared\n"
+        );
+    }
+}
+
+#[test]
+fn same_rule_uses_each_command_context_and_the_later_denial_supplies_the_letter_message() {
+    let files = Files::new();
+    let config = files.policy("config", vec![check("scope", &[
+        "/bin/sh", "-c",
+        r#"case "$(/bin/cat)" in *'"/blocked"'*) printf 'Use a different directory.'; exit 6;; esac"#,
+    ], 500)]);
+    let mut input = letter("tool");
+    input["commands"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"index": 1, "raw": "tool", "cwd": "/blocked"}));
+
+    let output = invoke(&[&config], &input);
+
+    let result = assert_verdict_for(&output, INVOCATION, 2, "deny");
+    let commands = result["commands"].as_array().unwrap();
+    assert_eq!(commands[0]["verdict"], "allow");
+    assert_eq!(commands[0]["ruleId"], "scope");
+    assert_eq!(commands[1]["verdict"], "deny");
+    assert_eq!(commands[1]["ruleId"], "scope");
     assert_eq!(
-        std::fs::read_to_string(&log).unwrap(),
-        "first\nsecond\nstop\n"
+        result["message"],
+        "Rule scope check failed (exit 6):\nUse a different directory."
     );
+}
 
-    std::fs::write(&log, "").unwrap();
-    let output = invoke(&[&second, &first], &letter("tool"));
+#[test]
+fn uncovered_failed_check_does_not_veto_a_covered_peer_allow() {
+    let files = Files::new();
+    let mut checked = check("checked", &["/bin/sh", "-c", "exit 4"], 500);
+    checked["match"]["arguments"]["exact"] = json!(["in-scope"]);
+    let config = files.policy("config", vec![checked, allow("peer", &["out-of-scope"])]);
 
-    assert_failure(
-        &output,
-        INVOCATION,
-        "stop",
-        "nonzero-exit",
-        "Check stop failed (exit 9):\nNarrow the search.",
+    let result = assert_verdict(&invoke(&[&config], &letter("tool out-of-scope")), "allow");
+
+    let command = &result["commands"][0];
+    assert_eq!(command["ruleId"], "peer");
+    assert_eq!(command["facts"]["matched"], json!(["checked", "peer"]));
+    assert_eq!(command["facts"]["qualified"], json!(["peer"]));
+    assert_eq!(command["facts"]["votes"], json!(["allow:peer"]));
+    assert_eq!(
+        command["facts"]["rejected"],
+        json!([{
+            "ruleId": "checked", "reasons": ["allow-coverage-missing"]
+        }])
     );
-    assert_eq!(std::fs::read_to_string(log).unwrap(), "stop\n");
+}
+
+#[test]
+fn covered_check_denial_wins_over_allow_and_uses_ordinary_deny_message_order() {
+    let files = Files::new();
+    let mut rules = vec![
+        allow("allow", &[]),
+        check(
+            "z-checked",
+            &["/bin/sh", "-c", "printf 'Z text'; exit 3"],
+            500,
+        ),
+        check(
+            "a-checked",
+            &["/bin/sh", "-c", "printf 'A text'; exit 2"],
+            500,
+        ),
+    ];
+    for name in ["forward", "reverse"] {
+        let config = files.policy(name, rules.clone());
+
+        let result = assert_verdict(&invoke(&[&config], &letter("tool")), "deny");
+
+        assert_eq!(result["commands"][0]["ruleId"], "a-checked");
+        assert_eq!(
+            result["message"],
+            "Rule a-checked check failed (exit 2):\nA text"
+        );
+        assert_eq!(
+            result["commands"][0]["facts"]["qualified"],
+            json!(["allow"])
+        );
+        rules.reverse();
+    }
+}
+
+#[test]
+fn evidence_overflow_skips_even_checks_for_selected_executables() {
+    let files = Files::new();
+    let sentinel = files.0.join("spawned");
+    let config = files.policy("config", vec![marker(&sentinel)]);
+    let mut policy: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    policy["limits"] = json!({"evidenceItems": 1});
+    std::fs::write(&config, policy.to_string()).unwrap();
+
+    let output = invoke(&[&config], &letter("tool; tool"));
+
+    let result = assert_verdict(&output, "ask");
+    assert_eq!(result["commands"][0]["classification"], "invalid");
+    assert_eq!(result["commands"][0]["facts"]["votes"], json!([]));
+    assert!(!sentinel.exists(), "overflow started a check");
 }
 
 #[test]
 fn positional_objects_are_rejected_before_any_check_can_run() {
     let files = Files::new();
     let sentinel = files.0.join("spawned");
-    let path = files.policy(
-        "config",
-        vec![check(
-            "marker",
-            &[
-                "/bin/sh",
-                "-c",
-                r#"printf started > "$1"; exit 9"#,
-                "check",
-                sentinel.to_str().unwrap(),
-            ],
-            500,
-        )],
-    );
+    let path = files.policy("config", vec![marker(&sentinel)]);
     let mut valid: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     valid["profiles"][0]["options"]["allowed"] =
         json!({"aliases": ["--example"], "arity": 1, "inline": true});
     std::fs::write(&path, valid.to_string()).unwrap();
 
     let output = invoke(&[&path], &letter("tool"));
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_verdict(&output, "deny");
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "started");
     std::fs::remove_file(&sentinel).unwrap();
 
     for (pointer, invalid_value) in [
         ("/defaults", json!(["ask", "Fallback.", "none"])),
         ("/profiles/0/rules/0/match/arguments", json!([["danger"]])),
+        ("/profiles/0/rules/0/check", json!([["/bin/sh"], 500])),
         (
             "/profiles/0/options/allowed",
             json!([["--example"], 1, true]),
@@ -392,20 +568,7 @@ fn positional_objects_are_rejected_before_any_check_can_run() {
 fn omitted_profile_options_are_rejected_before_any_check_can_run() {
     let files = Files::new();
     let sentinel = files.0.join("spawned");
-    let path = files.policy(
-        "config",
-        vec![check(
-            "marker",
-            &[
-                "/bin/sh",
-                "-c",
-                r#"printf started > "$1"; exit 9"#,
-                "check",
-                sentinel.to_str().unwrap(),
-            ],
-            500,
-        )],
-    );
+    let path = files.policy("config", vec![marker(&sentinel)]);
     let mut malformed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     malformed["profiles"][0]
         .as_object_mut()
@@ -435,20 +598,7 @@ fn omitted_profile_options_are_rejected_before_any_check_can_run() {
 fn profile_id_with_whitespace_is_rejected_before_any_check_can_run() {
     let files = Files::new();
     let sentinel = files.0.join("spawned");
-    let path = files.policy(
-        "config",
-        vec![check(
-            "marker",
-            &[
-                "/bin/sh",
-                "-c",
-                r#"printf started > "$1"; exit 9"#,
-                "check",
-                sentinel.to_str().unwrap(),
-            ],
-            500,
-        )],
-    );
+    let path = files.policy("config", vec![marker(&sentinel)]);
     let mut malformed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for id in ["with space", "with\u{2003}space", "with\u{feff}space"] {
         malformed["profiles"][0]["id"] = json!(id);
@@ -496,23 +646,48 @@ fn profile_ids_accept_nonwhitespace_unicode_including_nel() {
 }
 
 #[test]
+fn rule_id_with_whitespace_is_rejected_before_any_check_can_run() {
+    let files = Files::new();
+    let sentinel = files.0.join("spawned");
+    let config = files.policy("config", vec![marker(&sentinel)]);
+    let mut policy: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+
+    for id in [
+        "with space",
+        "with\u{0085}space",
+        "with\u{2003}space",
+        "with\u{feff}space",
+    ] {
+        policy["profiles"][0]["rules"][0]["id"] = json!(id);
+        std::fs::write(&config, policy.to_string()).unwrap();
+
+        let output = invoke(&[&config], &letter("tool"));
+
+        assert_eq!(output.status.code(), Some(2), "{id:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{id:?}: {output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            diagnostic.contains("rule id") && diagnostic.contains("must not contain whitespace"),
+            "{id:?}: {diagnostic}"
+        );
+        assert!(!sentinel.exists(), "{id:?}: invalid rule ID ran a script");
+    }
+}
+
+#[test]
 fn checks_do_not_spawn_for_control_calls_or_invalid_inputs() {
     let files = Files::new();
     let sentinel = files.0.join("spawned");
-    let marker = check(
-        "marker",
-        &[
-            "/bin/sh",
-            "-c",
-            "printf yes > \"$1\"",
-            "mark",
-            sentinel.to_str().unwrap(),
-        ],
-        350,
+    let first = files.policy("first", vec![marker(&sentinel)]);
+    let duplicate = files.write_policy("duplicate", vec![profile("tool", "other", vec![])]);
+    let invalid = files.write_policy(
+        "invalid",
+        vec![profile(
+            "other",
+            "other",
+            vec![check("invalid", &["check"], 350)],
+        )],
     );
-    let first = files.policy("first", vec![marker.clone()]);
-    let duplicate = files.checks_only_policy("duplicate", vec![marker]);
-    let invalid = files.checks_only_policy("invalid", vec![check("invalid", &["check"], 350)]);
     let valid_letter = letter("tool").to_string();
 
     for (control, expected) in [
@@ -532,7 +707,7 @@ fn checks_do_not_spawn_for_control_calls_or_invalid_inputs() {
         assert!(!sentinel.exists(), "{control} started the check");
     }
     for (later, expected) in [
-        (&duplicate, "conflicting preCheck id"),
+        (&duplicate, "conflicting profile id"),
         (&invalid, "command[0] must be absolute"),
     ] {
         let output = start(cli(&[&first, later]), valid_letter.as_bytes())
@@ -585,12 +760,10 @@ fn missing_or_non_native_executables_do_not_fall_back_to_a_shell() {
 
         let output = invoke(&[&config], &letter("tool"));
 
-        assert_failure(
+        assert_denial(
             &output,
-            INVOCATION,
             "launch",
-            "spawn-failed",
-            &format!("Check launch failed (spawn failed):\n{MESSAGE}"),
+            &format!("Rule launch check failed (spawn failed):\n{MESSAGE}"),
         );
     }
 }
@@ -617,22 +790,20 @@ fn checker_owns_direct_child_reaping_even_if_its_launcher_ignored_sigchld() {
     assert_verdict(&output, "allow");
 }
 
-fn maximum_letter() -> Value {
-    let mut input = letter("unused");
-    let commands = (0..8)
-        .map(|index| {
-            json!({
-                "index": index,
-                "raw": if index == 7 { String::new() } else { "x".repeat(8192) },
-                "cwd": "/caller-cwd"
-            })
-        })
-        .collect::<Vec<_>>();
-    input["commands"] = json!(commands);
-    let remaining = 65_536 - input.to_string().len();
-    assert!(remaining <= 8192);
-    input["commands"][7]["raw"] = json!("x".repeat(remaining));
+fn large_request_letter() -> Value {
+    // JSON escapes each payload scalar in six bytes. Use both fields to send
+    // about 64 KiB on the check pipe with a single selected command.
+    let raw = format!("tool '{}'", "\u{0001}".repeat(8185));
+    let cwd = format!("/caller/{}", "\u{0001}".repeat(2700));
+    let mut input = letter(&raw);
+    input["commands"][0]["cwd"] = json!(cwd);
+    assert!((65_000..=65_536).contains(&input.to_string().len()));
     input
+}
+
+fn with_any_arguments(mut rule: Value) -> Value {
+    rule["match"]["arguments"] = json!({"prefix": [], "remainder": {"each": {"any": true}}});
+    rule
 }
 
 #[test]
@@ -655,14 +826,28 @@ fn empty_and_unusable_nonzero_stdout_use_fallback() {
 
         let output = invoke(&[&config], &letter("tool"));
 
-        assert_failure(
+        assert_denial(
             &output,
-            INVOCATION,
             name,
-            "nonzero-exit",
-            &format!("Check {name} failed (exit 4):\n{MESSAGE}"),
+            &format!("Rule {name} check failed (exit 4):\n{MESSAGE}"),
         );
     }
+}
+
+#[test]
+fn omitted_rule_message_uses_the_ordinary_deny_fallback() {
+    let files = Files::new();
+    let mut rule = check("scope", &["/bin/sh", "-c", "exit 4"], 500);
+    rule.as_object_mut().unwrap().remove("message");
+    let config = files.policy("config", vec![rule]);
+
+    let output = invoke(&[&config], &letter("tool"));
+
+    assert_denial(
+        &output,
+        "scope",
+        "Rule scope check failed (exit 4):\ndenied by shell-warden policy",
+    );
 }
 
 #[test]
@@ -683,12 +868,10 @@ fn visible_nonzero_text_is_sanitized_without_running_terminal_sequences() {
 
     let output = invoke(&[&config], &letter("tool"));
 
-    assert_failure(
+    assert_denial(
         &output,
-        INVOCATION,
         "sanitize",
-        "nonzero-exit",
-        "Check sanitize failed (exit 5):\nNarrow it\nagain",
+        "Rule sanitize check failed (exit 5):\nNarrow it\nagain",
     );
 }
 
@@ -743,13 +926,11 @@ fn stdout_capture_marks_overflow_and_only_ignores_a_truncated_utf8_tail() {
 
         let output = invoke(&[&config], &letter("tool"));
 
-        assert_eq!(output.status.code(), Some(3), "{name}: {output:?}");
-        assert_failure(
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert_denial(
             &output,
-            INVOCATION,
             "capture",
-            "nonzero-exit",
-            &format!("Check capture failed (exit 8):\n{expected}"),
+            &format!("Rule capture check failed (exit 8):\n{expected}"),
         );
     }
 }
@@ -759,7 +940,7 @@ fn total_message_budget_counts_unicode_scalars_and_includes_attribution_and_mark
     let files = Files::new();
     let stdout = files.0.join("stdout");
     let config = files.policy("config", vec![from_file("unicode", &stdout, "6")]);
-    let prefix = "Check unicode failed (exit 6):\n";
+    let prefix = "Rule unicode check failed (exit 6):\n";
     let at_cap = "界".repeat(512 - prefix.len());
     let marker = "\n… [truncated]";
 
@@ -778,16 +959,18 @@ fn total_message_budget_counts_unicode_scalars_and_includes_attribution_and_mark
         let output = invoke(&[&config], &letter("tool"));
 
         assert_eq!(expected.chars().count(), 512);
-        assert_failure(&output, INVOCATION, "unicode", "nonzero-exit", &expected);
+        assert_denial(&output, "unicode", &expected);
     }
 }
 
 #[test]
-fn escaped_invocation_and_long_fallback_fit_the_typed_failure() {
+fn longest_rule_id_and_fallback_fit_the_ordinary_denial_message() {
     let files = Files::new();
+    let sentinel = files.0.join("spawned");
     let id = "\u{0001}".repeat(256);
-    let check_id = "a".repeat(64);
-    let mut entry = check(&check_id, &["/bin/sh", "-c", "exit 7"], 500);
+    let rule_id = "規".repeat(128);
+    let mut entry = marker(&sentinel);
+    entry["id"] = json!(rule_id);
     entry["message"] = json!("界".repeat(512));
     let config = files.policy("config", vec![entry]);
     let mut input = letter("tool");
@@ -795,13 +978,55 @@ fn escaped_invocation_and_long_fallback_fit_the_typed_failure() {
 
     let output = invoke(&[&config], &input);
 
-    let prefix = format!("Check {check_id} failed (exit 7):\n");
+    let prefix = format!("Rule {rule_id} check failed (exit 9):\n");
     let suffix = "\n… [truncated]";
     let expected = format!(
         "{prefix}{}{suffix}",
-        "界".repeat(512 - prefix.len() - suffix.chars().count())
+        "界".repeat(512 - prefix.chars().count() - suffix.chars().count())
     );
-    assert_failure(&output, &id, &check_id, "nonzero-exit", &expected);
+    let result = assert_verdict_for(&output, &id, 1, "deny");
+    assert_eq!(result["commands"][0]["ruleId"], rule_id);
+    assert_eq!(result["message"], expected);
+    assert_eq!(expected.chars().count(), 512);
+    assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "started");
+}
+
+#[test]
+fn out_of_bounds_rule_text_is_rejected_before_check_execution() {
+    let files = Files::new();
+    let sentinel = files.0.join("spawned");
+    for (name, field, value, expected) in [
+        (
+            "empty-message",
+            "message",
+            String::new(),
+            "message must have 1..=512",
+        ),
+        (
+            "oversize-message",
+            "message",
+            "界".repeat(513),
+            "message must have 1..=512",
+        ),
+        (
+            "oversize-id",
+            "id",
+            "規".repeat(129),
+            "rule id must have 1..=128",
+        ),
+    ] {
+        let mut entry = marker(&sentinel);
+        entry[field] = json!(value);
+        let config = files.policy(name, vec![entry]);
+
+        let output = invoke(&[&config], &letter("tool"));
+
+        assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
+        assert!(output.stdout.is_empty(), "{name}: {output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(expected), "{name}: {diagnostic}");
+        assert!(!sentinel.exists(), "{name}: invalid rule ran a script");
+    }
 }
 
 #[test]
@@ -825,12 +1050,10 @@ fn a_json_looking_allow_cannot_override_a_nonzero_exit() {
 
     let output = invoke(&[&config], &letter("tool"));
 
-    assert_failure(
+    assert_denial(
         &output,
-        INVOCATION,
         "restricted",
-        "nonzero-exit",
-        &format!("Check restricted failed (exit 42):\n{text}"),
+        &format!("Rule restricted check failed (exit 42):\n{text}"),
     );
 }
 
@@ -841,7 +1064,7 @@ fn zero_exit_output_is_not_published_by_a_later_failure() {
     let config = files.policy(
         "config",
         vec![
-            reply("success", "Do not publish this text."),
+            reply("a-success", "Do not publish this text."),
             check(
                 "state",
                 &[
@@ -861,12 +1084,11 @@ fn zero_exit_output_is_not_published_by_a_later_failure() {
     std::fs::write(state, "").unwrap();
     let output = invoke(&[&config], &input);
 
-    assert_failure(
-        &output,
-        INVOCATION,
-        "state",
-        "nonzero-exit",
-        &format!("Check state failed (exit 6):\n{MESSAGE}"),
+    let result = assert_verdict(&output, "deny");
+    assert_eq!(result["commands"][0]["ruleId"], "state");
+    assert_eq!(
+        result["message"],
+        format!("Rule state check failed (exit 6):\n{MESSAGE}")
     );
 }
 
@@ -878,7 +1100,7 @@ fn large_request_and_stdout_flood_make_progress_concurrently() {
     std::fs::write(&output, vec![b'x'; 200_000]).unwrap();
     let config = files.policy(
         "config",
-        vec![check(
+        vec![with_any_arguments(check(
             "pressure",
             &[
                 "/bin/sh",
@@ -889,32 +1111,36 @@ fn large_request_and_stdout_flood_make_progress_concurrently() {
                 request.to_str().unwrap(),
             ],
             900,
-        )],
+        ))],
     );
-    let input = maximum_letter();
+    let input = large_request_letter();
 
     let result = invoke(&[&config], &input);
 
-    assert_verdict(&result, "ask");
+    assert_verdict(&result, "allow");
     let delivered = std::fs::read(request).unwrap();
-    assert!((65_537..=66_560).contains(&delivered.len()));
+    assert!((64_000..=66_560).contains(&delivered.len()));
     assert_eq!(
-        serde_json::from_slice::<Value>(&delivered).unwrap()["letter"],
-        input
+        serde_json::from_slice::<Value>(&delivered).unwrap(),
+        json!({"cwd": input["commands"][0]["cwd"], "command": input["commands"][0]["raw"]})
     );
 }
 
 #[test]
 fn closed_stdin_does_not_replace_the_direct_childs_exit_status() {
     let files = Files::new();
-    let input = maximum_letter();
+    let input = large_request_letter();
     let passing = files.policy(
         "passing",
-        vec![check("early", &["/bin/sh", "-c", "exec 0<&-; exit 0"], 500)],
+        vec![with_any_arguments(check(
+            "early",
+            &["/bin/sh", "-c", "exec 0<&-; exit 0"],
+            500,
+        ))],
     );
     let rejected = files.policy(
         "rejected",
-        vec![check(
+        vec![with_any_arguments(check(
             "early",
             &[
                 "/bin/sh",
@@ -922,16 +1148,14 @@ fn closed_stdin_does_not_replace_the_direct_childs_exit_status() {
                 "exec 0<&-; printf 'Rejected early.'; exit 8",
             ],
             500,
-        )],
+        ))],
     );
 
-    assert_verdict(&invoke(&[&passing], &input), "ask");
-    assert_failure(
+    assert_verdict(&invoke(&[&passing], &input), "allow");
+    assert_denial(
         &invoke(&[&rejected], &input),
-        INVOCATION,
         "early",
-        "nonzero-exit",
-        "Check early failed (exit 8):\nRejected early.",
+        "Rule early check failed (exit 8):\nRejected early.",
     );
 }
 
@@ -941,7 +1165,7 @@ fn timeout_discards_stdout_kills_and_reaps_the_direct_child() {
     let pid_path = files.0.join("direct-pid");
     let config = files.policy(
         "config",
-        vec![check(
+        vec![with_any_arguments(check(
             "timeout",
             &[
                 "/bin/sh",
@@ -951,18 +1175,16 @@ fn timeout_discards_stdout_kills_and_reaps_the_direct_child() {
                 pid_path.to_str().unwrap(),
             ],
             350,
-        )],
+        ))],
     );
 
     let before = Instant::now();
-    let output = invoke(&[&config], &maximum_letter());
+    let output = invoke(&[&config], &large_request_letter());
 
-    assert_failure(
+    assert_denial(
         &output,
-        INVOCATION,
         "timeout",
-        "timeout",
-        &format!("Check timeout failed (timed out):\n{MESSAGE}"),
+        &format!("Rule timeout check failed (timed out):\n{MESSAGE}"),
     );
     assert!(before.elapsed() < Duration::from_secs(3), "unbounded check");
     let pid = std::fs::read_to_string(pid_path)
@@ -976,6 +1198,56 @@ fn timeout_discards_stdout_kills_and_reaps_the_direct_child() {
         "direct child {pid} still exists"
     );
     assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+#[test]
+fn shared_budget_exhaustion_across_commands_prevents_spawn() {
+    let files = Files::new();
+    let sentinel = files.0.join("not-started");
+    let slow = |timeout| {
+        let mut rule = check("slow", &["/bin/sleep", "5"], timeout);
+        rule["match"]["arguments"]["exact"] = json!(["different"]);
+        rule
+    };
+    let config = files.write_policy(
+        "config",
+        vec![
+            profile("long", "long", vec![slow(900)]),
+            profile("short", "short", vec![slow(500)]),
+            // This check could finish under its own deadline, but has at
+            // most 600 ms left in the invocation after the first two checks.
+            profile(
+                "remaining",
+                "remaining",
+                vec![check("remaining", &["/bin/sleep", "0.9"], 1000)],
+            ),
+            profile("last", "last", vec![marker(&sentinel)]),
+        ],
+    );
+    let mut input = letter("long");
+    input["commands"].as_array_mut().unwrap().extend([
+        json!({"index": 1, "raw": "short", "cwd": "/repo"}),
+        json!({"index": 2, "raw": "remaining", "cwd": "/repo"}),
+        json!({"index": 3, "raw": "last", "cwd": "/repo"}),
+    ]);
+
+    let output = invoke(&[&config], &input);
+
+    let result = assert_verdict_for(&output, INVOCATION, 4, "deny");
+    let commands = result["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 4);
+    for command in &commands[..2] {
+        assert_eq!(command["verdict"], "ask");
+        assert_eq!(command["facts"]["votes"], json!([]));
+    }
+    assert_eq!(commands[2]["verdict"], "deny");
+    assert_eq!(commands[2]["ruleId"], "remaining");
+    assert_eq!(commands[3]["verdict"], "deny");
+    assert_eq!(commands[3]["ruleId"], "marker");
+    assert!(
+        !sentinel.exists(),
+        "an exhausted invocation spawned the last script"
+    );
 }
 
 #[test]
@@ -996,12 +1268,10 @@ fn signal_exit_has_no_fabricated_numeric_exit_and_discards_stdout() {
 
     let output = invoke(&[&config], &letter("tool"));
 
-    assert_failure(
+    assert_denial(
         &output,
-        INVOCATION,
         "signal",
-        "signal-exit",
-        &format!("Check signal failed (terminated by signal):\n{MESSAGE}"),
+        &format!("Rule signal check failed (terminated by signal):\n{MESSAGE}"),
     );
 }
 
@@ -1050,11 +1320,9 @@ fn descendants_holding_stdout_do_not_delay_the_direct_childs_normal_exit() {
     let output = invoke(&[&config], &letter("tool"));
 
     drop((writer, reader));
-    assert_failure(
+    assert_denial(
         &output,
-        INVOCATION,
         "helper",
-        "nonzero-exit",
-        "Check helper failed (exit 3):\nDirect explanation.",
+        "Rule helper check failed (exit 3):\nDirect explanation.",
     );
 }

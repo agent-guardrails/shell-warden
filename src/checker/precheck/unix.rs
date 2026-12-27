@@ -1,7 +1,7 @@
 //! Direct-child controller for macOS and Linux. It owns and reaps only the
 //! child it spawns. No thread or descendant-held pipe can delay its deadline.
 
-use super::{Capture, NonzeroExit, PreCheck, Reason};
+use super::{Capture, NonzeroExit, Reason, RuleCheck};
 use std::ffi::CString;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -13,10 +13,13 @@ const POLL_SLICE: Duration = Duration::from_millis(10);
 const CLEANUP_ALLOWANCE: Duration = Duration::from_millis(100);
 const IO_CHUNK: usize = 4096;
 
-pub(super) fn run_one(check: &PreCheck, request: &[u8]) -> Result<Option<NonzeroExit>, Reason> {
-    let deadline = Instant::now() + Duration::from_millis(check.timeout_ms.into());
+pub(super) fn run_one(
+    check: &RuleCheck,
+    request: &[u8],
+    deadline: Instant,
+) -> Result<Option<NonzeroExit>, Reason> {
     own_child_reaping()?;
-    let mut child = spawn(check)?;
+    let mut child = spawn(check, deadline)?;
     let (status, mut stdout, capture) = match drive(&mut child, request, deadline) {
         Ok(completed) => completed,
         Err(reason) => {
@@ -45,7 +48,7 @@ fn finish(
     }
 }
 
-fn spawn(check: &PreCheck) -> Result<Child, Reason> {
+fn spawn(check: &RuleCheck, deadline: Instant) -> Result<Child, Reason> {
     let mut command = Command::new(check.command.first().ok_or(Reason::SpawnFailed)?);
     command
         .args(&check.command[1..])
@@ -77,6 +80,9 @@ fn spawn(check: &PreCheck) -> Result<Child, Reason> {
             libc::execve(argv[0], argv.as_ptr(), envp.as_ptr());
             Err(io::Error::last_os_error())
         });
+    }
+    if Instant::now() >= deadline {
+        return Err(Reason::Timeout);
     }
     command.spawn().map_err(|_| Reason::SpawnFailed)
 }
@@ -236,18 +242,10 @@ fn retryable(error: &io::Error) -> bool {
 mod tests {
     use super::*;
     use crate::checker::precheck::apply_outcome;
-    use serde_json::{Value, json};
     use std::os::unix::process::ExitStatusExt;
 
-    fn failure_wire(outcome: Result<Option<NonzeroExit>, Reason>) -> Value {
-        let check = PreCheck {
-            id: "scope".into(),
-            command: vec!["/bin/cat".into()],
-            timeout_ms: 500,
-            message: "Use the configured scope.".into(),
-        };
-        let failure = apply_outcome(&check, "message:call", outcome).unwrap_err();
-        serde_json::from_slice(&failure.to_wire().unwrap()).unwrap()
+    fn message(outcome: Result<Option<NonzeroExit>, Reason>) -> String {
+        apply_outcome("scope", Some("Use the configured scope."), outcome).unwrap_err()
     }
 
     #[test]
@@ -266,12 +264,8 @@ mod tests {
         let outcome = finish(status, &mut stdout, capture);
 
         assert_eq!(
-            failure_wire(outcome),
-            json!({
-                "protocol": "shell-warden.precheck-failure.v1", "invocationId": "message:call",
-                "checkId": "scope", "reason": "io-error",
-                "message": "Check scope failed (I/O failed):\nUse the configured scope."
-            })
+            message(outcome),
+            "Rule scope check failed (I/O failed):\nUse the configured scope."
         );
     }
 
@@ -290,12 +284,8 @@ mod tests {
         child.wait().unwrap();
 
         assert_eq!(
-            failure_wire(outcome),
-            json!({
-                "protocol": "shell-warden.precheck-failure.v1", "invocationId": "message:call",
-                "checkId": "scope", "reason": "cleanup-failed",
-                "message": "Check scope failed (cleanup failed):\nUse the configured scope."
-            })
+            message(outcome),
+            "Rule scope check failed (cleanup failed):\nUse the configured scope."
         );
     }
 }

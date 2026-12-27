@@ -73,83 +73,15 @@
             "nestedParts": {
               "none": true
             }
+          },
+          "check": {
+            "command": [
+              "/trusted/check"
+            ],
+            "timeoutMs": 99
           }
         }
       ]
-    }
-  ],
-  "preChecks": [
-    {
-      "id": "check-0",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
-    },
-    {
-      "id": "check-1",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
-    },
-    {
-      "id": "check-2",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
-    },
-    {
-      "id": "check-3",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
-    },
-    {
-      "id": "check-4",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
-    },
-    {
-      "id": "check-5",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
-    },
-    {
-      "id": "check-6",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
-    },
-    {
-      "id": "check-7",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
-    },
-    {
-      "id": "check-8",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 100,
-      "message": "Required scope check did not pass."
     }
   ]
 }

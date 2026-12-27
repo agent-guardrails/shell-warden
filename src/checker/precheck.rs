@@ -1,36 +1,32 @@
-//! Wire and diagnostics for restriction-only checks, separate from ordinary verdicts.
+//! Request and diagnostic handling for restriction-only allow-rule checks.
 
-use super::grammar::PreCheck;
-use super::letter::{Letter, MAX_LETTER_BYTES};
+use super::grammar::{Rule, RuleCheck};
+use super::letter::{Command, MAX_LETTER_BYTES};
+use super::pipeline::DENY_FALLBACK_MESSAGE;
+use super::verdict::MAX_MESSAGE_CHARS;
 use serde::Serialize;
 use std::iter::Peekable;
 use std::str::Chars;
+use std::time::{Duration, Instant};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix;
 
-const PROTOCOL: &str = "shell-warden.precheck.v1";
-const FAILURE_PROTOCOL: &str = "shell-warden.precheck-failure.v1";
-pub const FAILURE_EXIT: i32 = 3;
 const MAX_REQUEST_BYTES: usize = MAX_LETTER_BYTES + 1024;
+const EXECUTION_BUDGET: Duration = Duration::from_millis(2000);
 const MAX_CAPTURE_BYTES: usize = 4096;
-const MAX_FAILURE_BYTES: usize = 8192;
-const MAX_MESSAGE_CHARS: usize = 512;
 const TRUNCATION_MARKER: &str = "\n… [truncated]";
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Request<'a> {
-    protocol: &'static str,
-    cwd_provenance: &'static str,
-    letter: &'a Letter,
+    cwd: &'a str,
+    command: &'a str,
 }
 
-fn request(letter: &Letter) -> Result<Vec<u8>, Reason> {
+fn request(command: &Command) -> Result<Vec<u8>, Reason> {
     let bytes = serde_json::to_vec(&Request {
-        protocol: PROTOCOL,
-        cwd_provenance: "caller-supplied",
-        letter,
+        cwd: &command.cwd,
+        command: &command.raw,
     })
     .map_err(|_| Reason::IoError)?;
     if bytes.len() > MAX_REQUEST_BYTES {
@@ -74,12 +70,11 @@ struct NonzeroExit {
     capture: Capture,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Reason {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
     SpawnFailed,
     Timeout,
-    NonzeroExit,
+    BudgetExhausted,
     SignalExit,
     IoError,
     CleanupFailed,
@@ -90,7 +85,7 @@ impl Reason {
         match self {
             Self::SpawnFailed => "spawn failed",
             Self::Timeout => "timed out",
-            Self::NonzeroExit => "nonzero exit",
+            Self::BudgetExhausted => "execution budget exhausted",
             Self::SignalExit => "terminated by signal",
             Self::IoError => "I/O failed",
             Self::CleanupFailed => "cleanup failed",
@@ -98,101 +93,71 @@ impl Reason {
     }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Failure<'a> {
-    protocol: &'static str,
-    invocation_id: &'a str,
-    check_id: &'a str,
-    reason: Reason,
-    message: String,
+/// Shared by the letter's commands, but started only when the first check runs.
+#[derive(Default)]
+pub(super) struct CheckBudget {
+    deadline: Option<Instant>,
 }
 
-impl<'a> Failure<'a> {
-    fn new(check: &'a PreCheck, invocation_id: &'a str, reason: Reason, message: String) -> Self {
-        Self {
-            protocol: FAILURE_PROTOCOL,
-            invocation_id,
-            check_id: &check.id,
-            reason,
-            message,
-        }
-    }
-
-    fn fault(check: &'a PreCheck, invocation_id: &'a str, reason: Reason) -> Self {
-        let prefix = format!("Check {} failed ({}):\n", check.id, reason.description());
-        Self::new(
-            check,
-            invocation_id,
-            reason,
-            bounded_message(prefix, &fallback(check), false),
-        )
-    }
-
-    pub fn to_wire(&self) -> Result<Vec<u8>, Reason> {
-        let bytes = serde_json::to_vec(self).map_err(|_| Reason::IoError)?;
-        if bytes.len() > MAX_FAILURE_BYTES {
-            return Err(Reason::IoError);
-        }
-        Ok(bytes)
+impl CheckBudget {
+    /// The caller has validated the full configuration and letter and owns
+    /// both execution order and the static coverage decision.
+    pub(super) fn run(
+        &mut self,
+        rule: &Rule,
+        check: &RuleCheck,
+        command: &Command,
+    ) -> Result<(), String> {
+        let start = Instant::now();
+        let shared_deadline = *self.deadline.get_or_insert(start + EXECUTION_BUDGET);
+        let deadline = shared_deadline.min(start + Duration::from_millis(check.timeout_ms.into()));
+        let outcome = if start >= shared_deadline {
+            Err(Reason::BudgetExhausted)
+        } else {
+            request(command).and_then(|bytes| run_one(check, &bytes, deadline))
+        };
+        apply_outcome(&rule.id, rule.message.as_deref(), outcome)
     }
 }
 
-/// Evaluate in config order, stopping at the first restriction or fault.
-/// For the one-shot checker, which owns child reaping. The caller must have
-/// validated both the complete configuration and letter.
-pub fn run<'a>(checks: &'a [PreCheck], letter: &'a Letter) -> Result<(), Failure<'a>> {
-    let Some(first) = checks.first() else {
-        return Ok(());
-    };
-    let invocation = &letter.invocation.id;
-    let bytes = request(letter).map_err(|reason| Failure::fault(first, invocation, reason))?;
-    for check in checks {
-        apply_outcome(check, invocation, run_one(check, &bytes))?;
-    }
-    Ok(())
-}
-
-fn apply_outcome<'a>(
-    check: &'a PreCheck,
-    invocation: &'a str,
+fn apply_outcome(
+    rule_id: &str,
+    rule_message: Option<&str>,
     outcome: Result<Option<NonzeroExit>, Reason>,
-) -> Result<(), Failure<'a>> {
-    match outcome {
-        Ok(None) => Ok(()),
-        Ok(Some(exit)) => {
-            let explanation = exit
-                .capture
-                .usable_text()
-                .unwrap_or_else(|| fallback(check));
-            let prefix = format!("Check {} failed (exit {}):\n", check.id, exit.code);
-            let message = bounded_message(prefix, &explanation, exit.capture.truncated);
-            Err(Failure::new(
-                check,
-                invocation,
-                Reason::NonzeroExit,
-                message,
-            ))
-        }
-        Err(reason) => Err(Failure::fault(check, invocation, reason)),
-    }
+) -> Result<(), String> {
+    let (cause, explanation, capture_truncated) = match outcome {
+        Ok(None) => return Ok(()),
+        Ok(Some(exit)) => (
+            format!("exit {}", exit.code),
+            exit.capture.usable_text(),
+            exit.capture.truncated,
+        ),
+        Err(reason) => (reason.description().to_owned(), None, false),
+    };
+    let explanation = explanation.unwrap_or_else(|| fallback(rule_message));
+    // Keep the identifier recognizable without inserting terminal/control
+    // characters or expanding it past the prefix budget.
+    let rule_id: String = rule_id
+        .chars()
+        .map(|c| if nonprinting(c) { '�' } else { c })
+        .collect();
+    let prefix = format!("Rule {rule_id} check failed ({cause}):\n");
+    Err(bounded_message(prefix, &explanation, capture_truncated))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use unix::run_one;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn run_one(_: &PreCheck, _: &[u8]) -> Result<Option<NonzeroExit>, Reason> {
+fn run_one(_: &RuleCheck, _: &[u8], _: Instant) -> Result<Option<NonzeroExit>, Reason> {
     Err(Reason::SpawnFailed)
 }
 
-fn fallback(check: &PreCheck) -> String {
-    let text = sanitize(&check.message);
-    if text.is_empty() {
-        "The check did not pass.".to_owned()
-    } else {
-        text
-    }
+fn fallback(rule_message: Option<&str>) -> String {
+    rule_message
+        .map(sanitize)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| DENY_FALLBACK_MESSAGE.to_owned())
 }
 
 fn bounded_message(mut prefix: String, explanation: &str, capture_truncated: bool) -> String {
@@ -236,17 +201,24 @@ fn sanitize(text: &str) -> String {
             }
             '\n' => out.push('\n'),
             '\t' => out.push(' '),
-            '\u{061c}'
-            | '\u{200b}'
-            | '\u{200e}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{feff}' => {}
-            c if !c.is_control() => out.push(c),
+            c if !nonprinting(c) => out.push(c),
             _ => {}
         }
     }
     out.trim().to_owned()
+}
+
+fn nonprinting(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200b}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{feff}'
+        )
 }
 
 fn skip_csi(chars: &mut Peekable<Chars<'_>>) {

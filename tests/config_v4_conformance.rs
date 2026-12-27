@@ -18,61 +18,63 @@ fn v4_schema_vectors_match_loader() {
     }
 }
 
-fn policy(pre_checks: Value) -> Value {
+fn policy() -> Value {
     json!({
         "version": 4,
         "defaults": {"action": "ask", "redirectPolicy": "no-redirects"},
         "redirectPolicies": {
             "no-redirects": {"redirects": {"none": true}, "paths": {"none": true}}
         },
-        "profiles": [],
-        "preChecks": pre_checks
+        "profiles": [{
+            "id": "tool", "executables": ["tool"], "options": {},
+            "rules": [{
+                "id": "safe", "action": "allow", "match": {
+                    "classification": "complete", "arguments": {"exact": []},
+                    "options": {"none": true}, "environment": {"none": true},
+                    "paths": {"none": true}, "facts": {"none": true}, "nestedParts": {"none": true}
+                }
+            }]
+        }]
     })
 }
 
-fn check(id: &str, timeout: u32) -> Value {
-    json!({
-        "id": id, "command": ["/trusted/check"], "timeoutMs": timeout, "message": "Check failed."
-    })
+fn rule(config: &mut Value) -> &mut Value {
+    &mut config["profiles"][0]["rules"][0]
 }
 
 #[test]
-fn v4_prechecks_accept_omission_empty_list_and_inclusive_bounds() {
-    let mut omitted = policy(json!([]));
-    omitted.as_object_mut().unwrap().remove("preChecks");
-    let mut maximum = check(&format!("Z{}", "-._".repeat(21)), 1000);
-    maximum["message"] = json!("é".repeat(512));
-    maximum["command"] = json!(
-        ["/trusted/check".to_owned()]
-            .into_iter()
-            .chain(std::iter::repeat_n("${UNCHANGED}; *".to_owned(), 30))
-            .chain([String::new()])
-            .collect::<Vec<_>>()
-    );
-    let checks = [
-        maximum,
-        check("a", 100),
-        check("b", 100),
-        check("c", 100),
-        check("d", 100),
-        check("e", 100),
-        check("f", 100),
-        check("g", 400),
-    ];
+fn v4_rule_check_accepts_omission_and_inclusive_argv_and_timeout_bounds() {
+    let omitted = policy();
+    let mut minimum = policy();
+    rule(&mut minimum)["check"] = json!({"command": ["/trusted/check"], "timeoutMs": 100});
+    let mut maximum = policy();
+    let argv: Vec<_> = ["/trusted/check"]
+        .into_iter()
+        .chain(std::iter::repeat_n("${UNCHANGED}; *", 30))
+        .chain([""])
+        .collect();
+    rule(&mut maximum)["check"] = json!({"command": argv, "timeoutMs": 1000});
 
     for (name, config) in [
         ("omitted", omitted),
-        ("empty list", policy(json!([]))),
-        ("inclusive boundaries", policy(json!(checks))),
+        ("minimum", minimum),
+        ("maximum", maximum),
     ] {
         load_str(&config.to_string()).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
 
 #[test]
-fn v4_prechecks_reject_out_of_contract_fields() {
+fn v4_rule_check_rejects_out_of_contract_members() {
     for (name, field, value, expected) in [
-        ("unknown member", "env", json!({}), "unknown field `env`"),
+        ("extra id", "id", json!("check"), "unknown field `id`"),
+        (
+            "extra message",
+            "message",
+            json!("Fallback."),
+            "unknown field `message`",
+        ),
+        ("extra environment", "env", json!({}), "unknown field `env`"),
         (
             "non-string argv",
             "command",
@@ -104,7 +106,7 @@ fn v4_prechecks_reject_out_of_contract_fields() {
             "command[0] must be absolute",
         ),
         (
-            "executable is not expanded",
+            "no env interpolation",
             "command",
             json!(["{env:HOME}/check"]),
             "command[0] must be absolute",
@@ -121,24 +123,14 @@ fn v4_prechecks_reject_out_of_contract_fields() {
             json!(["/trusted/check\0"]),
             "command[0] contains NUL",
         ),
-        ("empty ID", "id", json!(""), ".id must match"),
         (
-            "leading punctuation",
-            "id",
-            json!("_check"),
-            ".id must match",
-        ),
-        ("non-ASCII ID", "id", json!("zé"), ".id must match"),
-        ("trailing newline", "id", json!("check\n"), ".id must match"),
-        ("oversize ID", "id", json!("z".repeat(65)), ".id must match"),
-        (
-            "timeout below minimum",
+            "below timeout minimum",
             "timeoutMs",
             json!(99),
             "timeoutMs must be 100..1000",
         ),
         (
-            "timeout above maximum",
+            "above timeout maximum",
             "timeoutMs",
             json!(1001),
             "timeoutMs must be 100..1000",
@@ -149,67 +141,90 @@ fn v4_prechecks_reject_out_of_contract_fields() {
             json!(100.5),
             "expected u32",
         ),
-        (
-            "empty message",
-            "message",
-            json!(""),
-            "message must have 1..512",
-        ),
-        (
-            "oversize message",
-            "message",
-            json!("é".repeat(513)),
-            "message must have 1..512",
-        ),
     ] {
-        let mut entry = check("check", 100);
-        entry[field] = value;
+        let mut config = policy();
+        let mut check = json!({"command": ["/trusted/check"], "timeoutMs": 100});
+        check[field] = value;
+        rule(&mut config)["check"] = check;
 
-        let error = load_str(&policy(json!([entry])).to_string()).unwrap_err();
+        let error = load_str(&config.to_string()).unwrap_err();
 
         assert!(error.contains(expected), "{name}: {error}");
     }
 }
 
 #[test]
-fn v4_prechecks_reject_missing_fields_and_invalid_lists() {
-    let mut incomplete = check("check", 100);
-    incomplete.as_object_mut().unwrap().remove("message");
-    let too_many = (0..9)
-        .map(|id| check(&id.to_string(), 100))
-        .collect::<Vec<_>>();
-
-    for (name, list, expected) in [
-        ("null", Value::Null, "null is not allowed at /preChecks"),
-        ("object", json!({}), "expected a sequence"),
+fn v4_rule_check_rejects_null_positional_objects_and_missing_fields() {
+    for (check, expected) in [
         (
-            "positional entry",
-            json!([["check", ["/trusted/check"], 100, "Check failed."]]),
-            "preChecks[0] must be an object",
+            Value::Null,
+            "null is not allowed at /profiles/0/rules/0/check",
         ),
         (
-            "missing field",
-            json!([incomplete]),
-            "missing field `message`",
+            json!([["/trusted/check"], 500]),
+            "array is not allowed at /profiles/0/rules/0/check",
         ),
+        (json!({"timeoutMs": 500}), "missing field `command`"),
         (
-            "duplicate ID",
-            json!([check("same", 100), check("same", 100)]),
-            "duplicate preCheck id \"same\"",
-        ),
-        (
-            "too many checks",
-            json!(too_many),
-            "preChecks count 9 exceeds cap 8",
-        ),
-        (
-            "excess total timeout",
-            json!([check("a", 999), check("b", 901), check("c", 101)]),
-            "preChecks total timeoutMs 2001 exceeds cap 2000",
+            json!({"command": ["/trusted/check"]}),
+            "missing field `timeoutMs`",
         ),
     ] {
-        let error = load_str(&policy(list).to_string()).unwrap_err();
+        let mut config = policy();
+        rule(&mut config)["check"] = check.clone();
 
-        assert!(error.contains(expected), "{name}: {error}");
+        let error = load_str(&config.to_string()).unwrap_err();
+
+        assert!(error.contains(expected), "{check}: {error}");
     }
+}
+
+#[test]
+fn v4_only_allow_rules_can_declare_a_check() {
+    for action in ["ask", "deny"] {
+        let mut config = policy();
+        *rule(&mut config) = json!({
+            "id": "restriction", "action": action, "match": {"arguments": {"exact": []}},
+            "check": {"command": ["/trusted/check"], "timeoutMs": 500}
+        });
+
+        let error = load_str(&config.to_string()).unwrap_err();
+
+        assert!(error.contains("check is allow-only"), "{action}: {error}");
+    }
+}
+
+#[test]
+fn v4_rule_message_length_counts_unicode_scalars_and_disallows_empty() {
+    let mut config = policy();
+    rule(&mut config)["message"] = json!("界".repeat(512));
+
+    load_str(&config.to_string()).expect("512 Unicode scalars must be accepted");
+
+    for (name, message) in [("empty", String::new()), ("over limit", "界".repeat(513))] {
+        rule(&mut config)["message"] = json!(message);
+
+        let error = load_str(&config.to_string()).unwrap_err();
+
+        assert!(
+            error.contains("message must have 1..=512 Unicode scalar values"),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn v4_rule_id_length_counts_unicode_scalars() {
+    let mut config = policy();
+    rule(&mut config)["id"] = json!("規".repeat(128));
+
+    load_str(&config.to_string()).expect("128 Unicode scalars must be accepted");
+
+    rule(&mut config)["id"] = json!("規".repeat(129));
+    let error = load_str(&config.to_string()).unwrap_err();
+
+    assert!(
+        error.contains("rule id must have 1..=128 Unicode scalar values"),
+        "{error}"
+    );
 }

@@ -73,19 +73,17 @@
             "nestedParts": {
               "none": true
             }
-          }
+          },
+          "check": [
+            {
+              "command": [
+                "/trusted/check"
+              ],
+              "timeoutMs": 500
+            }
+          ]
         }
       ]
-    }
-  ],
-  "preChecks": [
-    {
-      "id": "-check",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 500,
-      "message": "Required scope check did not pass."
     }
   ]
 }

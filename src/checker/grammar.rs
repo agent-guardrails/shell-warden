@@ -53,8 +53,6 @@ pub struct RawConfig {
     pub limits: Limits,
     pub redirect_policies: std::collections::BTreeMap<String, RedirectPolicy>,
     pub profiles: Vec<Profile>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pre_checks: Vec<PreCheck>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -387,11 +385,9 @@ pub struct FactCoordinate {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PreCheck {
-    pub id: String,
+pub struct RuleCheck {
     pub command: Vec<String>,
     pub timeout_ms: u32,
-    pub message: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -1883,6 +1879,13 @@ pub enum OverrideMode {
 pub struct Rule {
     pub id: String,
     pub action: VerdictKind,
+    /// Restriction-only script condition, valid only on an allow rule.
+    #[serde(
+        default,
+        deserialize_with = "present_not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub check: Option<RuleCheck>,
     #[serde(
         default,
         deserialize_with = "present_not_null",

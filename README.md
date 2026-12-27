@@ -181,6 +181,31 @@ observe the represented command's ambient environment. These checks cover
 observed shell text and wrapper evidence, not unknown inherited shell state.
 Tracking: https://github.com/agent-guardrails/shell-warden/issues/74.
 
+## Restriction-only script checks
+
+An `allow` rule can add a check, for example:
+
+```json
+{"check":{"command":["/absolute/trusted/check-scope","--strict"],"timeoutMs":500}}
+```
+
+The checker runs selected checks once per rule per letter command before static
+rule matching. They read one JSON object with the original `command` text and
+caller-supplied `cwd`, which is not an attested execution directory. The checker
+executes the literal argv in `/` with an empty environment. Install and protect
+the program and its dependencies as trusted user policy.
+
+A check cannot authorize anything by itself. After coverage passes, exit zero
+leaves the normal allow vote unchanged; nonzero exit or execution failure makes
+that rule emit a deny vote with the same rule ID. Usable nonzero stdout supplies
+the explanation, falling back to the rule's message or the ordinary deny text.
+Checks share a 2000 ms execution budget per letter. Validation-only calls never
+spawn scripts. Native permissions and cached authorization can bypass the
+checker; disable hook caching when checks must be fresh.
+
+See the
+[script-check contract](https://github.com/agent-guardrails/docs/blob/a59b793d544773d36332017b6e7e2a16b3f34c06/spec/shell-warden/14-prechecks.md).
+
 ## Tests
 
 `cargo test` runs unit + scenario-golden suites; `cargo fmt --check` and

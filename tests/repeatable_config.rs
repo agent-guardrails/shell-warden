@@ -345,39 +345,27 @@ fn profiles_executables_defaults_and_redirect_conflicts_name_both_sources() {
 }
 
 #[test]
-fn assembled_precheck_ids_and_budgets_are_validated_across_all_files() {
+fn assembled_rule_checks_have_profile_local_ids_and_no_static_execution_budget() {
     let f = Files::new();
-    let checks = |entries: &[(&str, u32)]| {
-        let mut config = policy(vec![]);
-        config["preChecks"] = json!(
-            entries
-                .iter()
-                .map(|(id, timeout_ms)| json!({
-                    "id": id, "command": ["/trusted/check"], "timeoutMs": timeout_ms,
-                    "message": "Check failed."
-                }))
+    let checked_profile = |id, executable| {
+        let mut p = profile(id, executable);
+        let template = p["rules"][0].clone();
+        p["rules"] = json!(
+            (0..5)
+                .map(|index| {
+                    let mut rule = template.clone();
+                    rule["id"] = json!(format!("check-{index}"));
+                    // Validation-only must never try to spawn this executable.
+                    rule["check"] = json!({"command": ["/trusted/check"], "timeoutMs": 1000});
+                    rule
+                })
                 .collect::<Vec<_>>()
         );
-        config
+        p
     };
-    let a = checks(&[("a", 900), ("b", 100)]);
+    let first = f.write("first", &policy(vec![checked_profile("one", "one")]));
+    let second = f.write("second", &policy(vec![checked_profile("two", "two")]));
 
-    conflict(&f, &a, &a, "preCheck id \"a\"");
-    conflict(
-        &f,
-        &a,
-        &checks(&[("c", 900), ("d", 101)]),
-        "preChecks total timeoutMs 2001 exceeds cap 2000",
-    );
-    conflict(
-        &f,
-        &checks(&[("a", 100), ("b", 100), ("c", 100), ("d", 100)]),
-        &checks(&[("e", 100), ("f", 100), ("g", 100), ("h", 100), ("i", 100)]),
-        "preChecks count 9 exceeds cap 8",
-    );
-
-    let first = f.write("first-at-boundary", &a);
-    let second = f.write("second-at-boundary", &checks(&[("c", 1000)]));
     let output = f
         .cli()
         .arg("--validate-config")
@@ -390,6 +378,7 @@ fn assembled_precheck_ids_and_budgets_are_validated_across_all_files() {
 
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 #[test]

@@ -1,10 +1,9 @@
 {
   "version": 4,
-  "defaults": [
-    "ask",
-    "Fallback.",
-    "none"
-  ],
+  "defaults": {
+    "action": "ask",
+    "redirectPolicy": "none"
+  },
   "redirectPolicies": {
     "none": {
       "redirects": {
@@ -74,19 +73,17 @@
             "nestedParts": {
               "none": true
             }
+          },
+          "check": {
+            "command": [
+              "/trusted/check",
+              "literal argument",
+              "$HOME"
+            ],
+            "timeoutMs": 500
           }
         }
       ]
-    }
-  ],
-  "preChecks": [
-    {
-      "id": "search-scope",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 500,
-      "message": "Required scope check did not pass."
     }
   ]
 }

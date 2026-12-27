@@ -75,15 +75,19 @@
             }
           }
         }
+      ],
+      "fallbackHints": [
+        {
+          "id": "scope",
+          "message": "Use an explicit scope.",
+          "check": {
+            "command": [
+              "/trusted/check"
+            ],
+            "timeoutMs": 500
+          }
+        }
       ]
-    }
-  ],
-  "preChecks": [
-    {
-      "id": "search-scope",
-      "command": [],
-      "timeoutMs": 500,
-      "message": "Required scope check did not pass."
     }
   ]
 }

@@ -32,7 +32,7 @@
       ],
       "rules": [
         {
-          "id": "allow",
+          "id": "🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭🧭",
           "action": "allow",
           "expansions": {
             "arguments": [
@@ -73,19 +73,15 @@
             "nestedParts": {
               "none": true
             }
+          },
+          "check": {
+            "command": [
+              "/trusted/check"
+            ],
+            "timeoutMs": 500
           }
         }
       ]
-    }
-  ],
-  "preChecks": [
-    {
-      "id": "search-scope",
-      "command": [
-        "/trusted/check"
-      ],
-      "timeoutMs": 500,
-      "message": "Required scope check did not pass."
     }
   ]
 }

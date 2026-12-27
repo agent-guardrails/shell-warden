@@ -73,10 +73,14 @@
             "nestedParts": {
               "none": true
             }
+          },
+          "check": {
+            "command": [
+              "/trusted/check"
+            ]
           }
         }
       ]
     }
-  ],
-  "preChecks": null
+  ]
 }

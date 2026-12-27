@@ -1,6 +1,6 @@
 // shell-warden — the one-shot decision binary (02-letter-verdict.md).
 // Letter in on stdin, verdict out on stdout. Exit codes: 0 verdict; 1 usage
-// failure; 2 config invalid; 3 typed precheck failure (stderr, empty stdout).
+// failure; 2 config invalid.
 
 use shell_warden::checker;
 use std::io::Read;
@@ -30,17 +30,15 @@ fn run() -> i32 {
                 println!(
                     "Usage: shell-warden [--config FILE]...\n\
                      Read a letter from stdin and write a {protocol} envelope.\n\
-                     A failed precheck exits 3 with a typed error on stderr and empty stdout.\n\n\
                      --config FILE  Repeat to assemble disjoint profiles in argument order.\n\
                                     No override precedence: conflicting profiles/executables fail.\n\
-                                    Prechecks run in file order; duplicate IDs fail.\n\
                                     Defaults must match; shared redirect policies must be identical.\n\
                                     Limits use minima and cover the complete input set.\n\
                                     Paths must be absolute after {{env:NAME}} expansion.\n\
                                     Explicit files suppress the XDG/HOME default config path.\n\
                                     Any invalid file rejects the whole set (exit 2, empty stdout).\n\
                      --version      Print version.\n\
-                     --validate-config Validate the complete --config set without reading a letter or running prechecks.\n\
+                     --validate-config Validate the complete --config set without reading a letter or running rule checks.\n\
                      --help, -h     Print help.",
                     protocol = checker::verdict::PROTOCOL,
                 );
@@ -106,15 +104,6 @@ fn run() -> i32 {
             return 1;
         }
     };
-
-    if let Err(failure) = checker::precheck::run(config.pre_checks(), &letter) {
-        match failure.to_wire() {
-            Ok(bytes) if std::io::stderr().write_all(&bytes).is_ok() => {
-                return checker::precheck::FAILURE_EXIT;
-            }
-            _ => return 1,
-        }
-    }
 
     // verdict out, exactly one JSON value then EOF (02 §2.7): the closed v3
     // envelope, self-validated per 08 §8.9 before any byte reaches stdout.

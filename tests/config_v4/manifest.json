@@ -1,129 +1,149 @@
 {
   "fixtures": [
     {
-      "path": "valid/prechecks-empty.json",
-      "valid": true
-    },
-    {
-      "path": "valid/prechecks-count-and-time-boundary.json",
+      "path": "valid/check-direct.json",
       "valid": true,
       "validateOnly": true
     },
     {
-      "path": "valid/precheck-direct.json",
+      "path": "valid/check-argv-minimum.json",
       "valid": true,
       "validateOnly": true
     },
     {
-      "path": "valid/precheck-argv-boundary.json",
+      "path": "valid/check-argv-maximum.json",
       "valid": true,
       "validateOnly": true
     },
     {
-      "path": "invalid/precheck-argv-over-bound.json",
+      "path": "invalid/check-argv-over-maximum.json",
       "valid": false
     },
     {
-      "path": "invalid/precheck-empty-command.json",
+      "path": "invalid/check-empty-command.json",
       "valid": false
     },
     {
-      "path": "invalid/precheck-relative-executable.json",
+      "path": "invalid/check-missing-command.json",
       "valid": false
     },
     {
-      "path": "invalid/precheck-nul-argument.json",
+      "path": "invalid/check-relative-executable.json",
       "valid": false
     },
     {
-      "path": "invalid/precheck-nul-executable.json",
+      "path": "invalid/check-non-string-argument.json",
       "valid": false
     },
     {
-      "path": "valid/precheck-id-boundary.json",
+      "path": "invalid/check-nul-argument.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-nul-executable.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-timeout-minimum.json",
       "valid": true,
       "validateOnly": true
     },
     {
-      "path": "invalid/precheck-id-over-bound.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/precheck-id-leading-punctuation.json",
-      "valid": false
-    },
-    {
-      "path": "valid/precheck-message-boundary.json",
+      "path": "valid/check-timeout-maximum.json",
       "valid": true,
       "validateOnly": true
     },
     {
-      "path": "invalid/precheck-message-over-bound.json",
+      "path": "invalid/check-timeout-below-minimum.json",
       "valid": false
     },
     {
-      "path": "invalid/precheck-empty-message.json",
+      "path": "invalid/check-timeout-over-maximum.json",
       "valid": false
     },
     {
-      "path": "valid/precheck-deadline-minimum.json",
+      "path": "invalid/check-fractional-timeout.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-missing-timeout.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-unknown-id.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-unknown-message.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-array.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-rule-id-whitespace.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-rule-id-next-line.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-rule-id-maximum-scalars.json",
       "valid": true,
       "validateOnly": true
     },
     {
-      "path": "valid/precheck-deadline-maximum.json",
+      "path": "invalid/check-rule-id-over-maximum-scalars.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-ask.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/ask-rule-id-next-line.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-deny.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/deny-rule-id-next-line.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-hint.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-with-rule-message.json",
       "valid": true,
       "validateOnly": true
     },
     {
-      "path": "invalid/precheck-deadline-below-minimum.json",
+      "path": "invalid/check-rule-message-empty.json",
       "valid": false
     },
     {
-      "path": "invalid/precheck-deadline-over-maximum.json",
+      "path": "valid/check-rule-message-maximum-scalars.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-rule-message-over-maximum-scalars.json",
       "valid": false
     },
     {
-      "path": "invalid/precheck-fractional-deadline.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/precheck-missing-deadline.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/precheck-unknown-allow-authority.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/prechecks-null.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/precheck-defaults-array.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/precheck-missing-profile-options.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/precheck-profile-id-whitespace.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/prechecks-count-over-bound.json",
-      "valid": false
-    },
-    {
-      "path": "invalid/prechecks-duplicate-id.json",
-      "valid": false,
-      "schemaValid": true
-    },
-    {
-      "path": "invalid/prechecks-total-deadline-over-bound.json",
-      "valid": false,
-      "schemaValid": true
+      "path": "valid/checks-in-multiple-profiles.json",
+      "valid": true,
+      "validateOnly": true
     },
     {
       "path": "valid/argument-home.json",

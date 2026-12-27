@@ -15,8 +15,9 @@
 
 use super::analyzers;
 use super::grammar::*;
+use super::verdict::MAX_MESSAGE_CHARS;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -44,9 +45,6 @@ impl Config {
     }
     pub fn profiles(&self) -> &[Profile] {
         &self.raw.profiles
-    }
-    pub fn pre_checks(&self) -> &[PreCheck] {
-        &self.raw.pre_checks
     }
     pub fn profile(&self, id: &str) -> Option<&Profile> {
         self.raw.profiles.iter().find(|p| p.id == id)
@@ -159,7 +157,6 @@ pub fn load_paths(paths: &[PathBuf]) -> ConfigResult {
     let mut canonical_sources = BTreeMap::new();
     let mut profile_sources = BTreeMap::new();
     let mut executable_sources = BTreeMap::new();
-    let mut pre_check_sources = BTreeMap::new();
     let mut policy_sources: BTreeMap<String, &Path> = BTreeMap::new();
     let mut merged: Option<RawConfig> = None;
     let mut total_bytes = 0usize;
@@ -211,11 +208,6 @@ pub fn load_paths(paths: &[PathBuf]) -> ConfigResult {
                 }
             }
         }
-        for check in &raw.pre_checks {
-            if let Some(first) = pre_check_sources.insert(check.id.clone(), path) {
-                return Err(merge_conflict("preCheck id", &check.id, first, path));
-            }
-        }
         for (name, policy) in &raw.redirect_policies {
             if let Some(first) = policy_sources.get(name) {
                 if merged.as_ref().and_then(|m| m.redirect_policies.get(name)) != Some(policy) {
@@ -231,7 +223,6 @@ pub fn load_paths(paths: &[PathBuf]) -> ConfigResult {
         if let Some(all) = &mut merged {
             all.limits = minimum_limits(&all.limits, &raw.limits);
             all.profiles.extend(raw.profiles);
-            all.pre_checks.extend(raw.pre_checks);
             all.redirect_policies.extend(raw.redirect_policies);
         } else {
             merged = Some(raw);
@@ -287,13 +278,6 @@ pub fn load_str(text: &str) -> ConfigResult {
     reject_nulls(&value, "")?;
     if !value.is_object() {
         return Err("config invalid: schema: configuration must be an object".to_string());
-    }
-    if let Some(Value::Array(entries)) = value.get("preChecks")
-        && let Some(index) = entries.iter().position(|entry| !entry.is_object())
-    {
-        return Err(format!(
-            "config invalid: schema: preChecks[{index}] must be an object"
-        ));
     }
     reject_positional_structs(&value, &mut Vec::new())?;
     let limit = raw_limits_bytes(&value);
@@ -397,9 +381,19 @@ fn is_wire_collection(path: &[WireStep<'_>]) -> bool {
         "arguments" => matches!(parent, [.., Field("expansions")]),
         "exact" | "prefix" => matches!(parent, [.., Field("match"), Field("arguments" | "argv")]),
         "aliases" | "all" | "allowed" | "any" | "assignmentValues" | "absentAll" | "byPosition"
-        | "command" | "containsAny" | "executables" | "fallbackHints" | "oneOf"
-        | "optionValues" | "pathSources" | "policies" | "preChecks" | "presentAll"
-        | "presentAny" | "profiles" | "redirectTargets" | "rules" => true,
+        | "containsAny" | "executables" | "fallbackHints" | "oneOf" | "optionValues"
+        | "pathSources" | "policies" | "presentAll" | "presentAny" | "profiles"
+        | "redirectTargets" | "rules" => true,
+        "command" => matches!(
+            parent,
+            [
+                Field("profiles"),
+                Item(_),
+                Field("rules"),
+                Item(_),
+                Field("check")
+            ]
+        ),
         _ => false,
     }
 }
@@ -590,7 +584,6 @@ fn validate(raw: RawConfig) -> Result<Config, String> {
             raw.version
         ));
     }
-    validate_pre_checks(&raw.pre_checks)?;
     let limits = raw.limits.clone();
     let caps = Limits::default();
     for (name, value, cap) in [
@@ -713,53 +706,22 @@ fn validate(raw: RawConfig) -> Result<Config, String> {
     Ok(cfg)
 }
 
-fn validate_pre_checks(checks: &[PreCheck]) -> Result<(), String> {
-    const MAX_COUNT: usize = 8;
-    const MAX_TOTAL_MS: u32 = 2000;
-    if checks.len() > MAX_COUNT {
-        return Err(format!(
-            "preChecks count {} exceeds cap {MAX_COUNT}",
-            checks.len()
-        ));
+fn validate_rule_check(rule: &Rule, check: &RuleCheck) -> Result<(), String> {
+    let prefix = format!("rule {:?} check", rule.id);
+    if rule.action != VerdictKind::Allow {
+        return Err(format!("{prefix} is allow-only"));
     }
-    let mut ids = BTreeSet::new();
-    let mut total_ms = 0;
-    for (index, check) in checks.iter().enumerate() {
-        let valid_id = matches!(
-            check.id.as_bytes(),
-            [first, rest @ ..] if first.is_ascii_alphanumeric() && rest.len() <= 63
-                && rest.iter().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
-        );
-        if !valid_id {
-            return Err(format!(
-                "preChecks[{index}].id must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}"
-            ));
-        }
-        if !ids.insert(&check.id) {
-            return Err(format!("duplicate preCheck id \"{}\"", check.id));
-        }
-        let prefix = format!("preCheck \"{}\"", check.id);
-        if !(1..=32).contains(&check.command.len()) {
-            return Err(format!("{prefix} command must have 1..32 arguments"));
-        }
-        if !check.command[0].starts_with('/') {
-            return Err(format!("{prefix} command[0] must be absolute"));
-        }
-        if let Some(index) = check.command.iter().position(|arg| arg.contains('\0')) {
-            return Err(format!("{prefix} command[{index}] contains NUL"));
-        }
-        if !(100..=1000).contains(&check.timeout_ms) {
-            return Err(format!("{prefix} timeoutMs must be 100..1000"));
-        }
-        total_ms += check.timeout_ms;
-        if !(1..=512).contains(&check.message.chars().count()) {
-            return Err(format!("{prefix} message must have 1..512 characters"));
-        }
+    if !(1..=32).contains(&check.command.len()) {
+        return Err(format!("{prefix} command must have 1..32 arguments"));
     }
-    if total_ms > MAX_TOTAL_MS {
-        return Err(format!(
-            "preChecks total timeoutMs {total_ms} exceeds cap {MAX_TOTAL_MS}"
-        ));
+    if !check.command[0].starts_with('/') {
+        return Err(format!("{prefix} command[0] must be absolute"));
+    }
+    if let Some(index) = check.command.iter().position(|arg| arg.contains('\0')) {
+        return Err(format!("{prefix} command[{index}] contains NUL"));
+    }
+    if !(100..=1000).contains(&check.timeout_ms) {
+        return Err(format!("{prefix} timeoutMs must be 100..1000"));
     }
     Ok(())
 }
@@ -1228,8 +1190,14 @@ fn validate_profile(
                 }
             }
         }
-        if rule.id.is_empty() || rule.id.len() > 128 {
-            return Err(format!("rule id \"{}\" out of bounds", rule.id));
+        if !(1..=128).contains(&rule.id.chars().count()) {
+            return Err("rule id must have 1..=128 Unicode scalar values".into());
+        }
+        if rule
+            .id
+            .contains(|c: char| c.is_whitespace() || c == '\u{feff}')
+        {
+            return Err(format!("rule id {:?} must not contain whitespace", rule.id));
         }
         if !seen_rule.insert(format!("{}/{}", profile.id, rule.id)) {
             return Err(format!("duplicate rule id \"{}/{}\"", profile.id, rule.id));
@@ -1237,10 +1205,15 @@ fn validate_profile(
         if rule
             .message
             .as_deref()
-            .map(|m| m.len() > 512)
-            .unwrap_or(false)
+            .is_some_and(|m| !(1..=MAX_MESSAGE_CHARS).contains(&m.chars().count()))
         {
-            return Err(format!("rule \"{}\" message exceeds 512 chars", rule.id));
+            return Err(format!(
+                "rule {:?} message must have 1..={MAX_MESSAGE_CHARS} Unicode scalar values",
+                rule.id
+            ));
+        }
+        if let Some(check) = &rule.check {
+            validate_rule_check(rule, check)?;
         }
         match rule.action {
             VerdictKind::Allow => {
