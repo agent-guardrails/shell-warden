@@ -1,6 +1,6 @@
 //! Request and diagnostic handling for restriction-only allow-rule checks.
 
-use super::grammar::{Rule, RuleCheck};
+use super::grammar::{CheckFailureAction, Rule, RuleCheck};
 use super::letter::{Command, MAX_LETTER_BYTES};
 use super::pipeline::DENY_FALLBACK_MESSAGE;
 use super::verdict::MAX_MESSAGE_CHARS;
@@ -116,13 +116,14 @@ impl CheckBudget {
         } else {
             request(command).and_then(|bytes| run_one(check, &bytes, deadline))
         };
-        apply_outcome(&rule.id, rule.message.as_deref(), outcome)
+        apply_outcome(&rule.id, rule.message.as_deref(), check.on_failure, outcome)
     }
 }
 
 fn apply_outcome(
     rule_id: &str,
     rule_message: Option<&str>,
+    action: CheckFailureAction,
     outcome: Result<Option<NonzeroExit>, Reason>,
 ) -> Result<(), String> {
     let (cause, explanation, capture_truncated) = match outcome {
@@ -134,7 +135,7 @@ fn apply_outcome(
         ),
         Err(reason) => (reason.description().to_owned(), None, false),
     };
-    let explanation = explanation.unwrap_or_else(|| fallback(rule_message));
+    let explanation = explanation.unwrap_or_else(|| fallback(rule_message, action));
     // Keep the identifier recognizable without inserting terminal/control
     // characters or expanding it past the prefix budget.
     let rule_id: String = rule_id
@@ -153,11 +154,14 @@ fn run_one(_: &RuleCheck, _: &[u8], _: Instant) -> Result<Option<NonzeroExit>, R
     Err(Reason::SpawnFailed)
 }
 
-fn fallback(rule_message: Option<&str>) -> String {
+fn fallback(rule_message: Option<&str>, action: CheckFailureAction) -> String {
     rule_message
         .map(sanitize)
         .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| DENY_FALLBACK_MESSAGE.to_owned())
+        .unwrap_or_else(|| match action {
+            CheckFailureAction::Deny => DENY_FALLBACK_MESSAGE.to_owned(),
+            CheckFailureAction::Ask => "confirmation required by shell-warden policy".to_owned(),
+        })
 }
 
 fn bounded_message(mut prefix: String, explanation: &str, capture_truncated: bool) -> String {

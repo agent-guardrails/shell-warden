@@ -245,7 +245,13 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
 
     fn message(outcome: Result<Option<NonzeroExit>, Reason>) -> String {
-        apply_outcome("scope", Some("Use the configured scope."), outcome).unwrap_err()
+        apply_outcome(
+            "scope",
+            Some("Use the configured scope."),
+            super::super::CheckFailureAction::Deny,
+            outcome,
+        )
+        .unwrap_err()
     }
 
     #[test]

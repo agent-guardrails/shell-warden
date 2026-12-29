@@ -535,11 +535,18 @@ fn evaluate_part_rules(
                     Ok(()) => {
                         // Failure only restricts a rule that would otherwise
                         // emit allow; coverage stays that of the declared rule.
-                        let restriction = rule.check.as_ref().and_then(|_| {
-                            checks[&(prof.id.as_str(), rule.id.as_str())].as_ref().err()
+                        let restriction = rule.check.as_ref().and_then(|check| {
+                            checks[&(prof.id.as_str(), rule.id.as_str())]
+                                .as_ref()
+                                .err()
+                                .map(|message| (check.on_failure, message))
                         });
-                        let (action, message) = if let Some(message) = restriction {
-                            (VerdictKind::Deny, Some(message.as_str()))
+                        let (action, message) = if let Some((action, message)) = restriction {
+                            let action = match action {
+                                super::grammar::CheckFailureAction::Ask => VerdictKind::Ask,
+                                super::grammar::CheckFailureAction::Deny => VerdictKind::Deny,
+                            };
+                            (action, Some(message.as_str()))
                         } else {
                             push_unique(&mut diag.qualified, rule.id.clone());
                             (VerdictKind::Allow, rule.message.as_deref())

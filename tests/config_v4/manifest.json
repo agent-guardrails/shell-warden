@@ -70,6 +70,40 @@
       "valid": false
     },
     {
+      "path": "valid/check-on-failure-deny.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "valid/check-on-failure-ask.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-on-failure-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-allow.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-unknown.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-number.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-object.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-array.json",
+      "valid": false
+    },
+    {
       "path": "invalid/check-unknown-id.json",
       "valid": false
     },

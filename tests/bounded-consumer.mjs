@@ -13,6 +13,7 @@ const checker = process.env.SHELL_WARDEN_BIN || path.join(root, "target/debug/sh
 const hook = process.env.SHELL_WARDEN_HOOK_SOURCE;
 assert.ok(hook, "SHELL_WARDEN_HOOK_SOURCE is required");
 const { parseV3Envelope } = await import(pathToFileURL(path.resolve(hook, "src/verdict-v3.ts")));
+const { replyDecision } = await import(pathToFileURL(path.resolve(hook, "src/apply.ts")));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sw-bounded-consumer-"));
 let count = 0;
 try {
@@ -31,6 +32,7 @@ try {
     const rank = { allow: 0, ask: 1, deny: 2 };
     assert.equal(result.verdict, expected.reduce((a, b) => rank[a] > rank[b] ? a : b, "allow"));
     count += commands.length;
+    return parsed;
   };
   const cases = reference.cases();
   for (let i = 0; i < cases.length; i += 8) {
@@ -45,6 +47,31 @@ try {
       match: { options: { values: { config: { path: { within: "/secret" } } } } },
     });
     check(policy, [{ raw: 'example-tool --config "$HOME/.config/example-tool/config-a.yaml" inspect' }], ["ask"]);
+  }
+  for (const [onFailure, exit, expected, reply] of [
+    [undefined, 1, "deny", "reject"],
+    ["deny", 1, "deny", "reject"],
+    ["ask", 1, "ask", null],
+    ["ask", 0, "allow", "once"],
+  ]) {
+    const policy = {
+      version: 4,
+      defaults: { action: "ask", redirectPolicy: "none" },
+      redirectPolicies: { none: { redirects: { none: true }, paths: { none: true } } },
+      profiles: [{ id: "tool", executables: ["tool"], options: {}, rules: [{
+        id: "scope", action: "allow",
+        check: { command: ["/bin/sh", "-c", `printf 'Bound the search'; exit ${exit}`], timeoutMs: 500, onFailure },
+        match: {
+          classification: "complete", arguments: { exact: [] }, options: { none: true },
+          environment: { none: true }, paths: { none: true }, facts: { none: true }, nestedParts: { none: true },
+        },
+      }] }],
+    };
+
+    const parsed = check(policy, [{ raw: "tool" }], [expected]);
+
+    assert.equal(replyDecision(parsed.value.verdict), reply, `${onFailure}: exit ${exit}`);
+    assert.equal(parsed.value.commands[0].ruleId, "scope");
   }
   console.log(`Existing verdict v3 consumer accepted ${count} real command results`);
 } finally {

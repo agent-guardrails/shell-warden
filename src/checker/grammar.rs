@@ -388,6 +388,16 @@ pub struct FactCoordinate {
 pub struct RuleCheck {
     pub command: Vec<String>,
     pub timeout_ms: u32,
+    #[serde(default)]
+    pub on_failure: CheckFailureAction,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckFailureAction {
+    Ask,
+    #[default]
+    Deny,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]

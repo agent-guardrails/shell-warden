@@ -189,6 +189,187 @@ fn assert_verdict_for(
 }
 
 #[test]
+fn configured_failure_action_preserves_rule_identity_and_diagnostics() {
+    for action in ["ask", "deny"] {
+        let files = Files::new();
+        let mut rule = check(
+            "scope",
+            &["/bin/sh", "-c", "printf 'Bound the search'; exit 7"],
+            500,
+        );
+        rule["check"]["onFailure"] = json!(action);
+        let config = files.policy("config", vec![rule]);
+
+        let result = assert_verdict(&invoke(&[&config], &letter("tool")), action);
+
+        let command = &result["commands"][0];
+        assert_eq!(command["ruleId"], "scope", "{action}");
+        assert_eq!(command["facts"]["matched"], json!(["scope"]));
+        assert_eq!(command["facts"]["qualified"], json!([]));
+        assert_eq!(command["facts"]["rejected"], json!([]));
+        assert_eq!(
+            command["facts"]["votes"],
+            json!([format!("{action}:scope")])
+        );
+        assert_eq!(
+            result["message"],
+            "Rule scope check failed (exit 7):\nBound the search"
+        );
+    }
+}
+
+#[test]
+fn ask_failure_action_uses_configured_message_for_execution_faults() {
+    for (name, argv, cause) in [
+        (
+            "spawn",
+            vec!["/nonexistent-shell-warden-check"],
+            "spawn failed",
+        ),
+        (
+            "timeout",
+            vec![
+                "/bin/sh",
+                "-c",
+                "printf 'Partial output'; exec /bin/sleep 5",
+            ],
+            "timed out",
+        ),
+        (
+            "signal",
+            vec!["/bin/sh", "-c", "printf 'Partial output'; kill -KILL $$"],
+            "terminated by signal",
+        ),
+    ] {
+        let files = Files::new();
+        let mut rule = check(name, &argv, 100);
+        rule["check"]["onFailure"] = json!("ask");
+        let config = files.policy("config", vec![rule]);
+
+        let result = assert_verdict(&invoke(&[&config], &letter("tool")), "ask");
+
+        assert_eq!(result["commands"][0]["ruleId"], name);
+        assert_eq!(
+            result["commands"][0]["facts"]["votes"],
+            json!([format!("ask:{name}")])
+        );
+        assert_eq!(
+            result["message"],
+            format!("Rule {name} check failed ({cause}):\n{MESSAGE}")
+        );
+    }
+}
+
+#[test]
+fn ask_failure_without_useful_message_uses_confirmation_fallback() {
+    for message in [None, Some("\u{1b}[31m\u{1b}[0m")] {
+        let files = Files::new();
+        let mut rule = check("scope", &["/bin/sh", "-c", "exit 1"], 500);
+        rule.as_object_mut().unwrap().remove("message");
+        if let Some(message) = message {
+            rule["message"] = json!(message);
+        }
+        rule["check"]["onFailure"] = json!("ask");
+        let config = files.policy("config", vec![rule]);
+
+        let result = assert_verdict(&invoke(&[&config], &letter("tool")), "ask");
+
+        assert_eq!(
+            result["message"],
+            "Rule scope check failed (exit 1):\nconfirmation required by shell-warden policy"
+        );
+    }
+}
+
+#[test]
+fn ask_failure_action_does_not_change_successful_allow_coverage() {
+    for (raw, expected, votes, qualified) in [
+        ("tool", "allow", json!(["allow:scope"]), json!(["scope"])),
+        ("tool extra", "ask", json!([]), json!([])),
+    ] {
+        let files = Files::new();
+        let mut rule = check("scope", &["/bin/sh", "-c", "exit 0"], 500);
+        rule["check"]["onFailure"] = json!("ask");
+        let config = files.policy("config", vec![rule]);
+
+        let result = assert_verdict(&invoke(&[&config], &letter(raw)), expected);
+
+        assert_eq!(result["commands"][0]["facts"]["votes"], votes, "{raw}");
+        assert_eq!(
+            result["commands"][0]["facts"]["qualified"], qualified,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn ask_failure_participates_in_ordinary_vote_precedence_only_when_covered() {
+    for (raw, peer, expected, winner, votes) in [
+        (
+            "tool",
+            allow("peer", &[]),
+            "ask",
+            "scope",
+            json!(["ask:scope", "allow:peer"]),
+        ),
+        (
+            "tool",
+            json!({"id":"peer", "action":"deny", "match":{}}),
+            "deny",
+            "peer",
+            json!(["ask:scope", "deny:peer"]),
+        ),
+        (
+            "tool extra",
+            allow("peer", &["extra"]),
+            "allow",
+            "peer",
+            json!(["allow:peer"]),
+        ),
+    ] {
+        let files = Files::new();
+        let mut rule = check("scope", &["/bin/sh", "-c", "exit 1"], 500);
+        rule["check"]["onFailure"] = json!("ask");
+        let config = files.policy("config", vec![rule, peer]);
+
+        let result = assert_verdict(&invoke(&[&config], &letter(raw)), expected);
+
+        assert_eq!(result["commands"][0]["ruleId"], winner, "{raw}: {expected}");
+        assert_eq!(
+            result["commands"][0]["facts"]["votes"], votes,
+            "{raw}: {expected}"
+        );
+    }
+}
+
+#[test]
+fn invalid_failure_actions_are_rejected_before_script_side_effects() {
+    for (name, value, error) in [
+        ("allow", json!("allow"), "unknown variant `allow`"),
+        ("unknown", json!("ignore"), "unknown variant `ignore`"),
+        ("null", Value::Null, "null is not allowed"),
+        ("number", json!(1), "expected string or map"),
+        ("object", json!({}), "expected map with a single key"),
+        ("array", json!([]), "array is not allowed"),
+    ] {
+        let files = Files::new();
+        let sentinel = files.0.join("not-started");
+        let mut rule = marker(&sentinel);
+        rule["check"]["onFailure"] = value;
+        let config = files.policy(name, vec![rule]);
+
+        let output = invoke(&[&config], &letter("tool"));
+
+        assert!(!output.status.success(), "{name}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(error),
+            "{name}: {output:?}"
+        );
+        assert!(!sentinel.exists(), "{name}: invalid config ran a script");
+    }
+}
+
+#[test]
 fn zero_exit_ignores_json_looking_stdout() {
     let files = Files::new();
     let config = files.policy("config", vec![reply("status-only", JSON_LIKE)]);
@@ -1202,52 +1383,58 @@ fn timeout_discards_stdout_kills_and_reaps_the_direct_child() {
 
 #[test]
 fn shared_budget_exhaustion_across_commands_prevents_spawn() {
-    let files = Files::new();
-    let sentinel = files.0.join("not-started");
-    let slow = |timeout| {
-        let mut rule = check("slow", &["/bin/sleep", "5"], timeout);
-        rule["match"]["arguments"]["exact"] = json!(["different"]);
-        rule
-    };
-    let config = files.write_policy(
-        "config",
-        vec![
-            profile("long", "long", vec![slow(900)]),
-            profile("short", "short", vec![slow(500)]),
-            // This check could finish under its own deadline, but has at
-            // most 600 ms left in the invocation after the first two checks.
-            profile(
-                "remaining",
-                "remaining",
-                vec![check("remaining", &["/bin/sleep", "0.9"], 1000)],
-            ),
-            profile("last", "last", vec![marker(&sentinel)]),
-        ],
-    );
-    let mut input = letter("long");
-    input["commands"].as_array_mut().unwrap().extend([
-        json!({"index": 1, "raw": "short", "cwd": "/repo"}),
-        json!({"index": 2, "raw": "remaining", "cwd": "/repo"}),
-        json!({"index": 3, "raw": "last", "cwd": "/repo"}),
-    ]);
+    for action in ["deny", "ask"] {
+        let files = Files::new();
+        let sentinel = files.0.join("not-started");
+        let mut last = marker(&sentinel);
+        last["check"]["onFailure"] = json!(action);
+        let mut remaining = check("remaining", &["/bin/sleep", "0.9"], 1000);
+        remaining["check"]["onFailure"] = json!(action);
+        let slow = |timeout| {
+            let mut rule = check("slow", &["/bin/sleep", "5"], timeout);
+            rule["match"]["arguments"]["exact"] = json!(["different"]);
+            rule
+        };
+        let config = files.write_policy(
+            "config",
+            vec![
+                profile("long", "long", vec![slow(900)]),
+                profile("short", "short", vec![slow(500)]),
+                // This check could finish under its own deadline, but has at
+                // most 600 ms left in the invocation after the first two checks.
+                profile("remaining", "remaining", vec![remaining]),
+                profile("last", "last", vec![last]),
+            ],
+        );
+        let mut input = letter("long");
+        input["commands"].as_array_mut().unwrap().extend([
+            json!({"index": 1, "raw": "short", "cwd": "/repo"}),
+            json!({"index": 2, "raw": "remaining", "cwd": "/repo"}),
+            json!({"index": 3, "raw": "last", "cwd": "/repo"}),
+        ]);
 
-    let output = invoke(&[&config], &input);
+        let output = invoke(&[&config], &input);
 
-    let result = assert_verdict_for(&output, INVOCATION, 4, "deny");
-    let commands = result["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 4);
-    for command in &commands[..2] {
-        assert_eq!(command["verdict"], "ask");
-        assert_eq!(command["facts"]["votes"], json!([]));
+        let result = assert_verdict_for(&output, INVOCATION, 4, action);
+        let commands = result["commands"].as_array().unwrap();
+        assert_eq!(commands.len(), 4);
+        for command in &commands[..2] {
+            assert_eq!(command["verdict"], "ask");
+            assert_eq!(command["facts"]["votes"], json!([]));
+        }
+        assert_eq!(commands[2]["verdict"], action);
+        assert_eq!(commands[2]["ruleId"], "remaining");
+        assert_eq!(commands[3]["verdict"], action);
+        assert_eq!(commands[3]["ruleId"], "marker");
+        assert_eq!(
+            commands[3]["facts"]["votes"],
+            json!([format!("{action}:marker")])
+        );
+        assert!(
+            !sentinel.exists(),
+            "an exhausted invocation spawned the last script"
+        );
     }
-    assert_eq!(commands[2]["verdict"], "deny");
-    assert_eq!(commands[2]["ruleId"], "remaining");
-    assert_eq!(commands[3]["verdict"], "deny");
-    assert_eq!(commands[3]["ruleId"], "marker");
-    assert!(
-        !sentinel.exists(),
-        "an exhausted invocation spawned the last script"
-    );
 }
 
 #[test]
