@@ -7,6 +7,7 @@
 //     → per-part profile selection (lexical, unique by config validation)
 //     → profile option parsing, analyzer facts, analyzer-command parts
 //     → complete part & evidence graph
+//     → checked rules in profiles selected by the command's live parts
 //     → policy resolution → predicate satisfaction → allow coverage
 //     → emitted votes reduce by the fixed lattice `allow < ask < deny`
 //     → per-command aggregate → letter aggregate + message composition
@@ -31,19 +32,22 @@ use super::matcher::{
     predicate_holds, predicate_result,
 };
 use super::options::{ParsedOptions, parse_options};
+use super::precheck::CheckBudget;
 use super::predicate::Predicate;
 use super::verdict::{
     CommandVerdict, Diagnostics, EvidenceClass, FullDiagnostics, RejectedAllow,
     TruncatedDiagnostics, Verdict, is_invalid_cause, select_truncated_reasons, sorted_unique,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
-const DENY_FALLBACK_MESSAGE: &str = "denied by shell-warden policy";
+pub(super) const DENY_FALLBACK_MESSAGE: &str = "denied by shell-warden policy";
 
 pub fn evaluate(config: &Config, letter: &Letter) -> Verdict {
     let mut commands = Vec::new();
     let mut outcome: Vec<(VerdictKind, Option<String>)> = Vec::new();
+    let mut budget = CheckBudget::default();
     for cmd in &letter.commands {
-        let (v, msg) = command_verdict(config, cmd);
+        let (v, msg) = command_verdict(config, cmd, &mut budget);
         outcome.push((v.verdict, msg));
         commands.push(v);
     }
@@ -105,7 +109,44 @@ struct CmdDiag {
     uncertain: Vec<super::verdict::UncertainPredicate>,
 }
 
-pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict, Option<String>) {
+type CheckOutcomes<'a> = BTreeMap<(&'a str, &'a str), Result<(), String>>;
+
+fn run_selected_checks<'a>(
+    config: &'a Config,
+    cmd: &Command,
+    parts: &[Part],
+    selections: &[Option<usize>],
+    budget: &mut CheckBudget,
+) -> CheckOutcomes<'a> {
+    let selected: BTreeSet<_> = parts
+        .iter()
+        .zip(selections)
+        .filter(|(part, _)| !dead_part(part))
+        .filter_map(|(_, index)| *index)
+        .collect();
+    let mut checks = BTreeMap::new();
+    for index in selected {
+        let profile = &config.profiles()[index];
+        for rule in &profile.rules {
+            if let Some(check) = &rule.check {
+                checks.insert((profile.id.as_str(), rule.id.as_str()), (rule, check));
+            }
+        }
+    }
+
+    // The pair is both the canonical schedule and the per-command memo key:
+    // rule IDs are only unique within one profile.
+    checks
+        .into_iter()
+        .map(|(key, (rule, check))| (key, budget.run(rule, check, cmd)))
+        .collect()
+}
+
+fn command_verdict(
+    config: &Config,
+    cmd: &Command,
+    budget: &mut CheckBudget,
+) -> (CommandVerdict, Option<String>) {
     let cwd = cmd.cwd.clone();
     let mut graph = super::split::extract(&cmd.raw);
     graph.overflow |= graph.parts.len() > config.limits().evidence_items as usize;
@@ -119,6 +160,11 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
     let selections: Vec<Option<usize>> = (0..graph.parts.len())
         .map(|i| select_profile_index(config, &graph.parts[i]))
         .collect();
+    let checks = if graph.overflow {
+        CheckOutcomes::new()
+    } else {
+        run_selected_checks(config, cmd, &graph.parts, &selections, budget)
+    };
 
     let mut diag = CmdDiag::default();
 
@@ -283,6 +329,7 @@ pub(super) fn command_verdict(config: &Config, cmd: &Command) -> (CommandVerdict
                 &parsed,
                 nested,
                 cwd.as_str(),
+                &checks,
                 &mut diag,
             );
             reduced.insert(i, (outcome.verdict, state));
@@ -418,6 +465,7 @@ fn evaluate_part_rules(
     parsed: &ParsedOptions,
     nested: Vec<NestedResult>,
     cwd: &str,
+    checks: &CheckOutcomes<'_>,
     diag: &mut CmdDiag,
 ) -> PartOutcome {
     let canonical = canonical_view(parsed);
@@ -442,7 +490,7 @@ fn evaluate_part_rules(
     };
 
     // every matching rule is evaluated and emits its vote (monotonicity)
-    let mut votes: Vec<(&Rule, VerdictKind)> = Vec::new();
+    let mut votes: Vec<(&Rule, VerdictKind, Option<&str>)> = Vec::new();
     let mut uncertain = false;
     for rule in &prof.rules {
         match rule.action {
@@ -451,7 +499,7 @@ fn evaluate_part_rules(
                     push_unique(&mut diag.matched, rule.id.clone());
                     diag.votes
                         .push(format!("{}:{}", vote_word(rule.action), rule.id));
-                    votes.push((rule, rule.action));
+                    votes.push((rule, rule.action, rule.message.as_deref()));
                 }
                 Predicate::NoMatch => {}
                 Predicate::Unknown(coordinates) => {
@@ -485,10 +533,27 @@ fn evaluate_part_rules(
                     rule.expansions.as_ref(),
                 ) {
                     Ok(()) => {
-                        push_unique(&mut diag.qualified, rule.id.clone());
+                        // Failure only restricts a rule that would otherwise
+                        // emit allow; coverage stays that of the declared rule.
+                        let restriction = rule.check.as_ref().and_then(|check| {
+                            checks[&(prof.id.as_str(), rule.id.as_str())]
+                                .as_ref()
+                                .err()
+                                .map(|message| (check.on_failure, message))
+                        });
+                        let (action, message) = if let Some((action, message)) = restriction {
+                            let action = match action {
+                                super::grammar::CheckFailureAction::Ask => VerdictKind::Ask,
+                                super::grammar::CheckFailureAction::Deny => VerdictKind::Deny,
+                            };
+                            (action, Some(message.as_str()))
+                        } else {
+                            push_unique(&mut diag.qualified, rule.id.clone());
+                            (VerdictKind::Allow, rule.message.as_deref())
+                        };
                         diag.votes
-                            .push(format!("{}:{}", vote_word(rule.action), rule.id));
-                        votes.push((rule, rule.action));
+                            .push(format!("{}:{}", vote_word(action), rule.id));
+                        votes.push((rule, action, message));
                     }
                     Err(codes) => {
                         for code in &codes {
@@ -507,7 +572,7 @@ fn evaluate_part_rules(
     // reduction: deny > ask > allow over emitted votes; none ⇒ ask
     let winning = votes
         .iter()
-        .map(|(_, a)| *a)
+        .map(|(_, action, _)| *action)
         .max_by_key(|a| a.rank())
         .unwrap_or(VerdictKind::Ask);
     let winning = if uncertain && winning == VerdictKind::Allow {
@@ -515,16 +580,15 @@ fn evaluate_part_rules(
     } else {
         winning
     };
-    if let Some(rule) = votes
-        .iter()
-        .filter(|(_, a)| *a == winning)
-        .map(|(r, _)| *r)
-        .min_by(|a, b| a.id.cmp(&b.id))
+    if let Some((rule, _, message)) = votes
+        .into_iter()
+        .filter(|(_, action, _)| *action == winning)
+        .min_by(|(a, _, _), (b, _, _)| a.id.cmp(&b.id))
     {
         return PartOutcome {
             verdict: winning,
             rule_id: Some(rule.id.clone()),
-            message: rule.message.clone(),
+            message: message.map(str::to_owned),
         };
     }
     if uncertain {

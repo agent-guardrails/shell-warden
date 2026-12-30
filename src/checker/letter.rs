@@ -1,12 +1,12 @@
 // Letter input (02-letter-verdict.md §2.2) — types mirror
 // schemas/shell-warden.letter.v1.schema.json; strict: unknown fields rejected.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const LETTER_VERSION: u32 = 1;
 pub const MAX_LETTER_BYTES: usize = 64 * 1024; // I4
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Letter {
     pub version: u32,
@@ -15,19 +15,19 @@ pub struct Letter {
     pub commands: Vec<Command>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invocation {
     pub id: String,
     #[serde(rename = "sessionID")]
     pub session_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     #[serde(rename = "projectDir", skip_serializing_if = "Option::is_none")]
     pub project_dir: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
     pub index: u32,
@@ -46,8 +46,36 @@ impl Letter {
         }
         let value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|e| format!("letter is not one JSON value: {e}"))?;
+        // Serde structs also support positional JSON arrays. The letter wire
+        // contract accepts object fields only, including nested objects.
+        if !value.is_object()
+            || value.get("invocation").is_some_and(|inv| !inv.is_object())
+            || value
+                .get("commands")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|commands| commands.iter().any(|cmd| !cmd.is_object()))
+        {
+            return Err(
+                "letter schema violation: letter, invocation and commands must use objects"
+                    .to_string(),
+            );
+        }
+        for field in ["agent", "projectDir"] {
+            if value
+                .get("invocation")
+                .and_then(|inv| inv.get(field))
+                .is_some_and(serde_json::Value::is_null)
+            {
+                return Err(format!(
+                    "letter schema violation: invocation.{field} must be a string"
+                ));
+            }
+        }
+        // Decode the original bytes so duplicate fields are rejected, not
+        // collapsed by serde_json::Value before the checks see the letter.
+        drop(value);
         let letter: Letter =
-            serde_json::from_value(value).map_err(|e| format!("letter schema violation: {e}"))?;
+            serde_json::from_slice(bytes).map_err(|e| format!("letter schema violation: {e}"))?;
         letter.validate()?;
         Ok(letter)
     }
@@ -73,6 +101,14 @@ impl Letter {
             .unwrap_or(false)
         {
             return Err("letter invocation.agent exceeds 256 chars".to_string());
+        }
+        if self
+            .invocation
+            .project_dir
+            .as_deref()
+            .is_some_and(|dir| dir.is_empty() || dir.chars().count() > 4096)
+        {
+            return Err("letter invocation.projectDir must be 1..4096 chars".to_string());
         }
         if self.action != "shell" {
             return Err(format!(

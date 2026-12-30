@@ -23,6 +23,10 @@ regex = "1.13"
 # character classes, POSIX classes and escapes is impossible.
 regex-syntax = "0.8"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# POSIX direct exec and nonblocking pipes for trusted check scripts.
+libc = "0.2"
+
 # The release artifact: the one-shot letter checker (02-letter-verdict, ADR-0016).
 # Spawned per check by the hook; no server, no long-lived process.
 [[bin]]

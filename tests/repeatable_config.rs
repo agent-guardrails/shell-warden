@@ -345,6 +345,43 @@ fn profiles_executables_defaults_and_redirect_conflicts_name_both_sources() {
 }
 
 #[test]
+fn assembled_rule_checks_have_profile_local_ids_and_no_static_execution_budget() {
+    let f = Files::new();
+    let checked_profile = |id, executable| {
+        let mut p = profile(id, executable);
+        let template = p["rules"][0].clone();
+        p["rules"] = json!(
+            (0..5)
+                .map(|index| {
+                    let mut rule = template.clone();
+                    rule["id"] = json!(format!("check-{index}"));
+                    // Validation-only must never try to spawn this executable.
+                    rule["check"] = json!({"command": ["/trusted/check"], "timeoutMs": 1000});
+                    rule
+                })
+                .collect::<Vec<_>>()
+        );
+        p
+    };
+    let first = f.write("first", &policy(vec![checked_profile("one", "one")]));
+    let second = f.write("second", &policy(vec![checked_profile("two", "two")]));
+
+    let output = f
+        .cli()
+        .arg("--validate-config")
+        .arg("--config")
+        .arg(first)
+        .arg("--config")
+        .arg(second)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn distinct_redirect_names_are_unioned_without_replacing_definitions() {
     let f = Files::new();
     let a = f.write("a", &policy(vec![]));

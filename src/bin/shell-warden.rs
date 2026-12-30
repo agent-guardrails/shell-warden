@@ -1,6 +1,6 @@
 // shell-warden — the one-shot decision binary (02-letter-verdict.md).
 // Letter in on stdin, verdict out on stdout. Exit codes: 0 verdict; 1 usage
-// failure; 2 config invalid (message on stderr; stdout stays empty).
+// failure; 2 config invalid.
 
 use shell_warden::checker;
 use std::io::Read;
@@ -15,7 +15,7 @@ fn run() -> i32 {
     // Explicit files assemble disjoint profiles, never last-file-wins.
     let mut config_paths = Vec::new();
     let mut validate_only = false;
-    let mut args = std::env::args().skip(1).peekable();
+    let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--validate-config" => validate_only = true,
@@ -29,7 +29,7 @@ fn run() -> i32 {
             "--help" | "-h" => {
                 println!(
                     "Usage: shell-warden [--config FILE]...\n\
-                     Read a letter from stdin and write a {protocol} envelope.\n\n\
+                     Read a letter from stdin and write a {protocol} envelope.\n\
                      --config FILE  Repeat to assemble disjoint profiles in argument order.\n\
                                     No override precedence: conflicting profiles/executables fail.\n\
                                     Defaults must match; shared redirect policies must be identical.\n\
@@ -38,7 +38,7 @@ fn run() -> i32 {
                                     Explicit files suppress the XDG/HOME default config path.\n\
                                     Any invalid file rejects the whole set (exit 2, empty stdout).\n\
                      --version      Print version.\n\
-                     --validate-config Validate the complete --config set without reading a letter.\n\
+                     --validate-config Validate the complete --config set without reading a letter or running rule checks.\n\
                      --help, -h     Print help.",
                     protocol = checker::verdict::PROTOCOL,
                 );
@@ -90,7 +90,10 @@ fn run() -> i32 {
 
     // letter on stdin (02 §2.2); oversize/invalid ⇒ usage failure (exit 1)
     let mut buf = Vec::new();
-    if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
+    if let Err(e) = std::io::stdin()
+        .take(checker::letter::MAX_LETTER_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+    {
         eprintln!("letter unreadable: {e}");
         return 1;
     }

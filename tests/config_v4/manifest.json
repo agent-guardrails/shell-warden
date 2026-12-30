@@ -1,6 +1,194 @@
 {
   "fixtures": [
     {
+      "path": "valid/check-direct.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "valid/check-argv-minimum.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "valid/check-argv-maximum.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-argv-over-maximum.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-empty-command.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-missing-command.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-relative-executable.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-non-string-argument.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-nul-argument.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-nul-executable.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-timeout-minimum.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "valid/check-timeout-maximum.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-timeout-below-minimum.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-timeout-over-maximum.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-fractional-timeout.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-missing-timeout.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-on-failure-deny.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "valid/check-on-failure-ask.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-on-failure-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-allow.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-unknown.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-number.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-object.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-failure-array.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-unknown-id.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-unknown-message.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-array.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-rule-id-whitespace.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-rule-id-next-line.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-rule-id-maximum-scalars.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-rule-id-over-maximum-scalars.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-ask.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/ask-rule-id-next-line.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-deny.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/deny-rule-id-next-line.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/check-on-hint.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-with-rule-message.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-rule-message-empty.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-rule-message-maximum-scalars.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-rule-message-over-maximum-scalars.json",
+      "valid": false
+    },
+    {
+      "path": "valid/check-rule-message-maximum-non-bmp-scalars.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-rule-message-over-maximum-non-bmp-scalars.json",
+      "valid": false
+    },
+    {
+      "path": "valid/checks-in-multiple-profiles.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
       "path": "valid/argument-home.json",
       "valid": true
     },

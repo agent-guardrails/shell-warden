@@ -384,6 +384,23 @@ pub struct FactCoordinate {
 // shell-warden-config-grammar: begin
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RuleCheck {
+    pub command: Vec<String>,
+    pub timeout_ms: u32,
+    #[serde(default)]
+    pub on_failure: CheckFailureAction,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckFailureAction {
+    Ask,
+    #[default]
+    Deny,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[serde(untagged)]
 pub enum RedirectCoverage {
@@ -839,7 +856,6 @@ pub struct Profile {
     )]
     pub invocation_mode: Option<InvocationMode>,
     /// Canonical option ID → aliases + arity (+inline form permission).
-    #[serde(default)]
     pub options: std::collections::BTreeMap<String, OptionSpec>,
     /// Profiles declare which evidence coordinates may be treated as paths.
     #[serde(default)]
@@ -1873,6 +1889,13 @@ pub enum OverrideMode {
 pub struct Rule {
     pub id: String,
     pub action: VerdictKind,
+    /// Restriction-only script condition, valid only on an allow rule.
+    #[serde(
+        default,
+        deserialize_with = "present_not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub check: Option<RuleCheck>,
     #[serde(
         default,
         deserialize_with = "present_not_null",
