@@ -1441,6 +1441,29 @@ fn closed_stdin_does_not_replace_the_direct_childs_exit_status() {
 }
 
 #[test]
+fn individual_timeout_denies_a_check_that_succeeds_within_the_shared_budget() {
+    let files = Files::new();
+    // Both invocations have a fresh 2000 ms shared budget. A shared-only
+    // deadline would incorrectly allow the 600 ms child in both cases.
+    let child = ["/bin/sleep", "0.6"];
+    let short = files.policy("short", vec![check("deadline", &child, 350)]);
+    let long = files.policy("long", vec![check("deadline", &child, 1000)]);
+    let input = letter("tool");
+
+    let successful = invoke(&[&long], &input);
+
+    assert_verdict(&successful, "allow");
+
+    let timed_out = invoke(&[&short], &input);
+
+    assert_denial(
+        &timed_out,
+        "deadline",
+        &format!("Rule deadline check failed (timed out):\n{MESSAGE}"),
+    );
+}
+
+#[test]
 fn timeout_discards_stdout_kills_and_reaps_the_direct_child() {
     let files = Files::new();
     let pid_path = files.0.join("direct-pid");
