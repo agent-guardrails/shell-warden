@@ -27,12 +27,12 @@ no long-lived process.
 
 ## Usage
 
-### Released baseline: 0.8.0
+### Released baseline: 0.9.0
 
 This release requires configuration v4 and retains the verdict v3 wire format.
 
 Download the archive for your platform and `checksums.txt` from
-[v0.8.0](https://github.com/agent-guardrails/shell-warden/releases/tag/v0.8.0).
+[v0.9.0](https://github.com/agent-guardrails/shell-warden/releases/tag/v0.9.0).
 Verify its SHA-256 against that file before extracting the top-level
 `shell-warden` binary. Archives cover macOS/Linux, arm64/amd64.
 
