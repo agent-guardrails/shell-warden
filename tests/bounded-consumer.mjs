@@ -48,11 +48,21 @@ try {
     });
     check(policy, [{ raw: 'example-tool --config "$HOME/.config/example-tool/config-a.yaml" inspect' }], ["ask"]);
   }
-  for (const [onFailure, exit, expected, reply] of [
-    [undefined, 1, "deny", "reject"],
-    ["deny", 1, "deny", "reject"],
-    ["ask", 1, "ask", null],
-    ["ask", 0, "allow", "once"],
+  const reason = "Bound the search";
+  const prefix = "Rule scope check failed (exit 1):\n";
+  const marker = "\n… [truncated]";
+  const boundaryReason = "🚀".repeat(512 - prefix.length);
+  const boundaryMessage = prefix + boundaryReason;
+  const truncatedMessage = prefix + "🚀".repeat(512 - prefix.length - [...marker].length) + marker;
+  assert.equal([...boundaryMessage].length, 512);
+  assert.equal([...truncatedMessage].length, 512);
+  for (const [onFailure, exit, expected, reply, stdout, message] of [
+    [undefined, 1, "deny", "reject", reason, prefix + reason],
+    ["deny", 1, "deny", "reject", reason, prefix + reason],
+    ["ask", 1, "ask", null, reason, prefix + reason],
+    ["ask", 0, "allow", "once", reason, undefined],
+    ["deny", 1, "deny", "reject", boundaryReason, boundaryMessage],
+    ["deny", 1, "deny", "reject", boundaryReason + "🚀", truncatedMessage],
   ]) {
     const policy = {
       version: 4,
@@ -60,7 +70,7 @@ try {
       redirectPolicies: { none: { redirects: { none: true }, paths: { none: true } } },
       profiles: [{ id: "tool", executables: ["tool"], options: {}, rules: [{
         id: "scope", action: "allow",
-        check: { command: ["/bin/sh", "-c", `printf 'Bound the search'; exit ${exit}`], timeoutMs: 500, onFailure },
+        check: { command: ["/bin/sh", "-c", `printf '%s' "$1"; exit ${exit}`, "check", stdout], timeoutMs: 500, onFailure },
         match: {
           classification: "complete", arguments: { exact: [] }, options: { none: true },
           environment: { none: true }, paths: { none: true }, facts: { none: true }, nestedParts: { none: true },
@@ -70,8 +80,10 @@ try {
 
     const parsed = check(policy, [{ raw: "tool" }], [expected]);
 
-    assert.equal(replyDecision(parsed.value.verdict), reply, `${onFailure}: exit ${exit}`);
+    const context = `${onFailure ?? "default"}: exit ${exit}, ${[...stdout].length} stdout scalars`;
+    assert.equal(replyDecision(parsed.value.verdict), reply, context);
     assert.equal(parsed.value.commands[0].ruleId, "scope");
+    assert.equal(parsed.value.message, message, context);
   }
   console.log(`Existing verdict v3 consumer accepted ${count} real command results`);
 } finally {
