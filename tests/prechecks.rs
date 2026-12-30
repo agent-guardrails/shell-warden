@@ -517,6 +517,72 @@ fn check_receives_exact_command_context_and_literal_argv_without_checker_context
 }
 
 #[test]
+fn letter_command_byte_limits_deliver_exact_fields_and_reject_overflow_before_checks() {
+    // The other field stays short, so these exercise the per-field limits,
+    // not the 64 KiB limit on the serialized letter.
+    for (field, limit, exact) in [
+        ("cwd", 4096, format!("/{}aaa", "🚀".repeat(1023))),
+        ("raw", 8192, format!("tool '{}a'", "🚀".repeat(2046))),
+    ] {
+        let files = Files::new();
+        let requests = files.0.join("requests");
+        let config = files.policy(
+            "config",
+            vec![with_any_arguments(check(
+                "read-context",
+                &[
+                    "/bin/sh",
+                    "-c",
+                    r#"{ /bin/cat && printf '\n'; } >> "$1""#,
+                    "check",
+                    requests.to_str().unwrap(),
+                ],
+                750,
+            ))],
+        );
+        // A valid first command would start the script if validation were
+        // interleaved with evaluation instead of checking the whole letter.
+        let mut input = letter("tool");
+        input["commands"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"index": 1, "raw": "tool", "cwd": "/"}));
+        assert_eq!(exact.len(), limit, "{field}");
+        input["commands"][1][field] = json!(exact);
+
+        let output = invoke(&[&config], &input);
+
+        assert_verdict_for(&output, INVOCATION, 2, "allow");
+        let delivered: Vec<Value> = std::fs::read_to_string(&requests)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            delivered,
+            [
+                json!({"cwd": "/caller-cwd", "command": "tool"}),
+                json!({"cwd": input["commands"][1]["cwd"], "command": input["commands"][1]["raw"]}),
+            ],
+            "{field} at {limit} bytes"
+        );
+        std::fs::remove_file(&requests).unwrap();
+        input["commands"][1][field] = json!(format!("{exact}x"));
+
+        let output = invoke(&[&config], &input);
+
+        assert_eq!(output.status.code(), Some(1), "{field}: {output:?}");
+        assert!(output.stdout.is_empty(), "{field}: {output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            diagnostic.contains(&format!("letter commands[1].{field} must be 1..{limit}")),
+            "{field}: {diagnostic}"
+        );
+        assert!(!requests.exists(), "{field} overflow started a check");
+    }
+}
+
+#[test]
 fn selected_checks_run_in_canonical_order_once_per_command_across_parts_and_invocations() {
     let files = Files::new();
     let log = files.0.join("sequence");
@@ -1080,6 +1146,11 @@ fn stdout_capture_marks_overflow_and_only_ignores_a_truncated_utf8_tail() {
     assert_eq!(at_cap.len(), 4096);
     let mut invalid = vec![b' '; 4097];
     invalid[100] = 0xff;
+    // Padding is trimmed so none of these cases hits the 512-scalar message cap.
+    let non_bmp_at_cap = format!("{}🚀", " ".repeat(4092));
+    let non_bmp_tail_cut = format!("🔎{}🚀", " ".repeat(4089));
+    assert_eq!(non_bmp_at_cap.len(), 4096);
+    assert_eq!(non_bmp_tail_cut.len(), 4097);
 
     for (name, bytes, expected) in [
         (
@@ -1096,6 +1167,26 @@ fn stdout_capture_marks_overflow_and_only_ignores_a_truncated_utf8_tail() {
             "truncated multibyte tail",
             format!("Narrow.{}é", " ".repeat(4088)).into_bytes(),
             "Narrow.\n… [truncated]",
+        ),
+        (
+            "non-BMP character ends at the byte cap",
+            non_bmp_at_cap.as_bytes().to_vec(),
+            "🚀",
+        ),
+        (
+            "one byte beyond the cap after a complete non-BMP character",
+            format!("{non_bmp_at_cap}x").into_bytes(),
+            "🚀\n… [truncated]",
+        ),
+        (
+            "capture cuts a non-BMP character",
+            non_bmp_tail_cut.as_bytes().to_vec(),
+            "🔎\n… [truncated]",
+        ),
+        (
+            "incomplete non-BMP character at the cap without overflow",
+            non_bmp_tail_cut.as_bytes()[..4096].to_vec(),
+            MESSAGE,
         ),
         (
             "invalid earlier byte",
@@ -1120,27 +1211,32 @@ fn stdout_capture_marks_overflow_and_only_ignores_a_truncated_utf8_tail() {
 fn total_message_budget_counts_unicode_scalars_and_includes_attribution_and_marker() {
     let files = Files::new();
     let stdout = files.0.join("stdout");
-    let config = files.policy("config", vec![from_file("unicode", &stdout, "6")]);
-    let prefix = "Rule unicode check failed (exit 6):\n";
-    let at_cap = "界".repeat(512 - prefix.len());
     let marker = "\n… [truncated]";
 
-    for (data, expected) in [
-        (at_cap.clone(), format!("{prefix}{at_cap}")),
-        (
-            format!("{at_cap}界"),
-            format!(
-                "{prefix}{}{marker}",
-                "界".repeat(512 - prefix.len() - marker.chars().count())
+    for (id, scalar) in [("unicode", "界"), ("unicode-🚀", "🚀")] {
+        let config = files.policy("config", vec![from_file(id, &stdout, "6")]);
+        let prefix = format!("Rule {id} check failed (exit 6):\n");
+        let explanation_budget = 512 - prefix.chars().count();
+        let at_cap = scalar.repeat(explanation_budget);
+        for (case, data, expected) in [
+            ("at limit", at_cap.clone(), format!("{prefix}{at_cap}")),
+            (
+                "one scalar over",
+                format!("{at_cap}{scalar}"),
+                format!(
+                    "{prefix}{}{marker}",
+                    scalar.repeat(explanation_budget - marker.chars().count())
+                ),
             ),
-        ),
-    ] {
-        std::fs::write(&stdout, data).unwrap();
+        ] {
+            std::fs::write(&stdout, data).unwrap();
 
-        let output = invoke(&[&config], &letter("tool"));
+            let output = invoke(&[&config], &letter("tool"));
 
-        assert_eq!(expected.chars().count(), 512);
-        assert_denial(&output, "unicode", &expected);
+            assert!(output.status.success(), "{id}, {case}: {output:?}");
+            assert_eq!(expected.chars().count(), 512, "{id}, {case}");
+            assert_denial(&output, id, &expected);
+        }
     }
 }
 
@@ -1152,24 +1248,28 @@ fn longest_rule_id_and_fallback_fit_the_ordinary_denial_message() {
     let rule_id = "規".repeat(128);
     let mut entry = marker(&sentinel);
     entry["id"] = json!(rule_id);
-    entry["message"] = json!("界".repeat(512));
-    let config = files.policy("config", vec![entry]);
     let mut input = letter("tool");
     input["invocation"]["id"] = json!(id);
-
-    let output = invoke(&[&config], &input);
-
     let prefix = format!("Rule {rule_id} check failed (exit 9):\n");
     let suffix = "\n… [truncated]";
-    let expected = format!(
-        "{prefix}{}{suffix}",
-        "界".repeat(512 - prefix.chars().count() - suffix.chars().count())
-    );
-    let result = assert_verdict_for(&output, &id, 1, "deny");
-    assert_eq!(result["commands"][0]["ruleId"], rule_id);
-    assert_eq!(result["message"], expected);
-    assert_eq!(expected.chars().count(), 512);
-    assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "started");
+
+    for scalar in ["界", "🚀"] {
+        entry["message"] = json!(scalar.repeat(512));
+        let config = files.policy("config", vec![entry.clone()]);
+
+        let output = invoke(&[&config], &input);
+
+        let expected = format!(
+            "{prefix}{}{suffix}",
+            scalar.repeat(512 - prefix.chars().count() - suffix.chars().count())
+        );
+        let result = assert_verdict_for(&output, &id, 1, "deny");
+        assert_eq!(result["commands"][0]["ruleId"], rule_id);
+        assert_eq!(result["message"], expected, "fallback character: {scalar}");
+        assert_eq!(expected.chars().count(), 512);
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "started");
+        std::fs::remove_file(&sentinel).unwrap();
+    }
 }
 
 #[test]

@@ -207,7 +207,7 @@ spawn scripts. Native permissions and cached authorization can bypass the
 checker; disable hook caching when checks must be fresh.
 
 See the
-[script-check contract](https://github.com/agent-guardrails/docs/blob/21cd064e9fafeb79eb5bec195af12ca0afe25ad0/spec/shell-warden/14-prechecks.md).
+[script-check contract](https://github.com/agent-guardrails/docs/blob/9c8d8bae6d9d97b0fc1d7592a3f90f3e61ad0c92/spec/shell-warden/14-prechecks.md).
 
 ## Tests
 

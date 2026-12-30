@@ -175,6 +175,15 @@
       "valid": false
     },
     {
+      "path": "valid/check-rule-message-maximum-non-bmp-scalars.json",
+      "valid": true,
+      "validateOnly": true
+    },
+    {
+      "path": "invalid/check-rule-message-over-maximum-non-bmp-scalars.json",
+      "valid": false
+    },
+    {
       "path": "valid/checks-in-multiple-profiles.json",
       "valid": true,
       "validateOnly": true

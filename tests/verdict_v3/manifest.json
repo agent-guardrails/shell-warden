@@ -33,6 +33,14 @@
       ]
     },
     {
+      "path": "invalid/deny-message-over-maximum-non-bmp-scalars.json",
+      "valid": false,
+      "expectedInvocationId": "fixture:deny-message-over-maximum-non-bmp-scalars",
+      "positionalIndexes": [
+        0
+      ]
+    },
+    {
       "path": "invalid/duplicate-command-index.json",
       "valid": false,
       "expectedInvocationId": "fixture:duplicate-command-index",
@@ -379,6 +387,14 @@
       "path": "valid/ask-only-allow-votes.json",
       "valid": true,
       "expectedInvocationId": "fixture:ask-only-allow-votes",
+      "positionalIndexes": [
+        0
+      ]
+    },
+    {
+      "path": "valid/deny-message-maximum-non-bmp-scalars.json",
+      "valid": true,
+      "expectedInvocationId": "fixture:deny-message-maximum-non-bmp-scalars",
       "positionalIndexes": [
         0
       ]
