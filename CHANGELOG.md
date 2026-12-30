@@ -1,5 +1,38 @@
 # Release notes
 
+## 0.9.0 — script checks and explicit invocation coverage
+
+Release tracking: https://github.com/agent-guardrails/shell-warden/issues/97
+Companion hook: https://github.com/agent-guardrails/opencode-shell-warden-hook/releases/tag/v0.4.0
+Accepted contract: https://github.com/agent-guardrails/docs/tree/9c8d8bae6d9d97b0fc1d7592a3f90f3e61ad0c92/spec/shell-warden
+
+- Add restriction-only `check` programs to allow rules. Selected checks run
+  before static matching with literal argv, an empty environment, and `/` as
+  their working directory. Successful checks never replace ordinary coverage;
+  failed covered rules vote `ask` or `deny` (`deny` by default). Checks share a
+  2000 ms execution budget per letter. Validation-only calls never spawn them.
+- Treat check programs and their dependencies as trusted user policy. Their
+  input includes the original command and caller-supplied, unattested `cwd`.
+  Native permissions and cached authorization can bypass the checker; disable
+  hook caching when checks must be fresh.
+- Support bounded Bash script operands with independent full coverage for the
+  Bash parent and exact absolute script-path child. Startup assignments and
+  unsupported interpreter forms remain opaque. Script-side `--` also keeps the
+  parent opaque; the checker does not inspect script contents or file identity.
+- Add opt-in order-sensitive `argv.exact` coverage and the `bash-noexec-v1`
+  profile mode for bounded `bash -n SCRIPT` forms. Exact argv remains an extra
+  requirement, not a substitute for option, argument, redirect, or other coverage.
+  It compares decoded literal words before option parsing; unresolved parameters
+  cannot match. A narrow rule does not revoke a separate broad allow.
+- Add positional-range `arguments.anyNot` predicates to ask/deny rules and
+  fallback hints, without adding an allow-coverage shortcut. Unknown restrictive
+  comparisons retain the ask floor. Coordinates are zero-based after option
+  parsing; an empty selection does not match or restrict implicit cwd searches.
+- Keep configuration v4, letter v1, and verdict v3. No new hook release is
+  required. Validate the complete policy set and intended decisions before
+  activation. Release archives cover macOS/Linux on arm64/amd64; verify them
+  against `checksums.txt`. This release does not update the Homebrew formula.
+
 ## 0.8.0 — bounded symbolic paths and configuration v4
 
 Release tracking: https://github.com/agent-guardrails/shell-warden/issues/88
