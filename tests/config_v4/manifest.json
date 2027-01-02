@@ -1104,11 +1104,116 @@
       "valid": false
     },
     {
+      "path": "valid/argv-by-position-empty.json",
+      "valid": true
+    },
+    {
+      "path": "valid/argv-by-position-fixed-and-literal.json",
+      "valid": true
+    },
+    {
+      "path": "valid/argv-by-position-regex.json",
+      "valid": true
+    },
+    {
+      "path": "valid/argv-by-position-repeated.json",
+      "valid": true
+    },
+    {
+      "path": "valid/argv-by-position-beyond-option-arity.json",
+      "valid": true
+    },
+    {
+      "path": "valid/argv-by-position-empty-literal.json",
+      "valid": true
+    },
+    {
+      "path": "invalid/argv-by-position-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-object.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-mixed.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-unknown.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-string.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-array.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-null.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-empty.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-any-false.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-mixed.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-path.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-one-of-empty.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-slot-one-of-duplicate.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-invalid-regex.json",
+      "valid": false,
+      "schemaValid": true
+    },
+    {
+      "path": "invalid/argv-by-position-ask.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-deny.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-hint.json",
+      "valid": false
+    },
+    {
+      "path": "invalid/argv-by-position-incomplete-coverage.json",
+      "valid": false
+    },
+    {
       "path": "valid/bash-noexec.json",
       "valid": true
     },
     {
       "path": "valid/bash-noexec-delimiter.json",
+      "valid": true
+    },
+    {
+      "path": "valid/bash-noexec-literal-operand.json",
+      "valid": true
+    },
+    {
+      "path": "valid/command-lookup-literal-operand.json",
       "valid": true
     },
     {

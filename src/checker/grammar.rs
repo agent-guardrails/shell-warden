@@ -836,8 +836,10 @@ pub enum InvocationMode {
 
 /// Allow-only constraint over the entire decoded argv after the executable.
 #[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct ArgvMatcher {
-    pub exact: Vec<String>,
+#[serde(rename_all = "camelCase")]
+pub enum ArgvMatcher {
+    Exact(Vec<String>),
+    ByPosition(Vec<StringValueSelector>),
 }
 
 /// Per-executable profile; included in the structural drift gate alongside
@@ -1941,32 +1943,40 @@ pub struct Hint {
 
 impl<'de> Deserialize<'de> for ArgvMatcher {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "camelCase")]
+        enum Field {
+            Exact,
+            ByPosition,
+        }
+
         struct ObjectOnly;
 
         impl<'de> serde::de::Visitor<'de> for ObjectOnly {
             type Value = ArgvMatcher;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an argv object with one required `exact` array")
+                f.write_str("an argv object with exactly one array: `exact` or `byPosition`")
             }
 
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
-                map: A,
+                mut map: A,
             ) -> Result<Self::Value, A::Error> {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Fields {
-                    exact: Vec<String>,
+                let matcher = match map.next_key()? {
+                    Some(Field::Exact) => ArgvMatcher::Exact(map.next_value()?),
+                    Some(Field::ByPosition) => ArgvMatcher::ByPosition(map.next_value()?),
+                    None => return Err(serde::de::Error::custom("empty argv matcher")),
+                };
+                if map.next_key::<Field>()?.is_some() {
+                    return Err(serde::de::Error::custom(
+                        "mixed argv matcher arms: use exactly one of exact/byPosition",
+                    ));
                 }
-
-                let Fields { exact } =
-                    Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                Ok(ArgvMatcher { exact })
+                Ok(matcher)
             }
         }
 
-        // A derived struct deserializer also accepts positional arrays.
         // Only the named object form is part of the config grammar.
         deserializer.deserialize_map(ObjectOnly)
     }

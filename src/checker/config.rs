@@ -746,6 +746,13 @@ fn compile_config_regexes(raw: &RawConfig) -> Result<RegexCache, String> {
 }
 
 fn precompile_match_selectors(m: &Match, regexes: &mut RegexCache) -> Result<(), String> {
+    if let Some(ArgvMatcher::ByPosition(slots)) = &m.argv {
+        for slot in slots {
+            if let StringValueSelector::Regex(pattern) = slot {
+                regexes.add(pattern)?;
+            }
+        }
+    }
     if let Some(a) = &m.arguments {
         if let Some(RemainderPolicy::Each { each }) = &a.remainder {
             validate_token_selector(each, regexes)?;
@@ -1965,9 +1972,8 @@ fn validate_ask_deny_match(rule: &Rule, profile: &Profile) -> Result<(), String>
 mod tests {
     use super::*;
 
-    #[test]
-    fn allow_argv_requires_an_object_with_one_string_array() {
-        let mut policy = serde_json::json!({
+    fn ordered_argv_policy(argv: Value) -> Value {
+        serde_json::json!({
             "version": 4,
             "defaults": {"action": "ask", "redirectPolicy": "no-redirects"},
             "redirectPolicies": {
@@ -1981,31 +1987,159 @@ mod tests {
                         "arguments": {"exact": ["operand"]}, "options": {"none": true},
                         "environment": {"none": true}, "paths": {"none": true},
                         "facts": {"none": true}, "nestedParts": {"none": true},
-                        "argv": {"exact": ["operand"]}
+                        "argv": argv
                     }
                 }]
             }]
-        });
-        load_str(&policy.to_string()).expect("baseline allow with a named argv object");
+        })
+    }
 
-        for (invalid, detail) in [
+    #[test]
+    fn allow_argv_serializes_one_named_alternative() {
+        for argv in [
+            serde_json::json!({"exact": []}),
+            serde_json::json!({"exact": ["operand", "", "operand"]}),
+            serde_json::json!({"byPosition": []}),
+            serde_json::json!({"byPosition": [
+                {"any": true}, {"oneOf": ["-n"]}, {"regex": "[a-z]+"}, {"any": true}
+            ]}),
+        ] {
+            let config = ordered_argv_policy(argv.clone());
+
+            let loaded =
+                load_str(&config.to_string()).unwrap_or_else(|e| panic!("argv={argv}: {e}"));
+            let matcher = loaded.profiles()[0].rules[0].r#match.argv.as_ref().unwrap();
+
+            assert_eq!(serde_json::to_value(matcher).unwrap(), argv);
+        }
+    }
+
+    #[test]
+    fn allow_argv_rejects_non_object_and_nonexclusive_shapes() {
+        for (argv, detail) in [
             (
                 serde_json::json!([["operand"]]),
                 "array is not allowed at /profiles/0/rules/0/match/argv",
             ),
-            (serde_json::json!({}), "missing field `exact`"),
+            (serde_json::json!({}), "empty argv matcher"),
+            (
+                serde_json::json!({"exact": [], "byPosition": []}),
+                "mixed argv matcher arms",
+            ),
             (
                 serde_json::json!({"exact": [], "extra": true}),
                 "unknown field `extra`",
             ),
+            (
+                serde_json::json!({"byPosition": [], "extra": true}),
+                "unknown field `extra`",
+            ),
             (serde_json::json!({"exact": [1]}), "expected a string"),
-            (serde_json::json!({"exact": null}), "null is not allowed"),
+            (
+                Value::Null,
+                "null is not allowed at /profiles/0/rules/0/match/argv",
+            ),
+            (
+                serde_json::json!({"exact": null}),
+                "null is not allowed at /profiles/0/rules/0/match/argv/exact",
+            ),
+            (
+                serde_json::json!({"byPosition": null}),
+                "null is not allowed at /profiles/0/rules/0/match/argv/byPosition",
+            ),
+            (serde_json::json!({"byPosition": {}}), "expected a sequence"),
         ] {
-            policy["profiles"][0]["rules"][0]["match"]["argv"] = invalid.clone();
-            let error = load_str(&policy.to_string()).unwrap_err();
+            let config = ordered_argv_policy(argv.clone());
+
+            let error = load_str(&config.to_string()).unwrap_err();
+
+            assert!(error.contains(detail), "argv={argv}: {error}");
+        }
+    }
+
+    #[test]
+    fn allow_argv_by_position_applies_string_selector_load_validation() {
+        for (selector, detail) in [
+            (
+                serde_json::json!({"any": false}),
+                "must be the literal boolean true",
+            ),
+            (
+                serde_json::json!({"any": true, "oneOf": ["name"]}),
+                "mixed selector arms",
+            ),
+            (serde_json::json!({"oneOf": []}), "oneOf must list"),
+            (
+                serde_json::json!({"oneOf": ["name", "name"]}),
+                "oneOf expressions must be unique",
+            ),
+            (
+                serde_json::json!({"path": {"exact": "/script"}}),
+                "unknown field `path`",
+            ),
+            (serde_json::json!({"regex": "(?=x)x"}), "re2-v1"),
+            (
+                Value::Null,
+                "null is not allowed at /profiles/0/rules/0/match/argv/byPosition/1",
+            ),
+        ] {
+            let config = ordered_argv_policy(serde_json::json!({
+                "byPosition": [{"any": true}, selector]
+            }));
+
+            let error = load_str(&config.to_string()).unwrap_err();
+
+            assert!(error.contains(detail), "slot={selector}: {error}");
+        }
+    }
+
+    #[test]
+    fn allow_argv_rejects_duplicate_arms_and_selector_keys_before_normalization() {
+        let config = ordered_argv_policy(serde_json::json!({"byPosition": []})).to_string();
+
+        for (invalid, detail) in [
+            (
+                r#"{"byPosition":[{"oneOf":["exact"]}],"byPosition":[{"any":true}]}"#,
+                "duplicate object key `byPosition`",
+            ),
+            (
+                r#"{"byPosition":[{"any":false,"any":true}]}"#,
+                "duplicate object key `any`",
+            ),
+        ] {
+            let invalid_config = config.replace(r#"{"byPosition":[]}"#, invalid);
+
+            let error = load_str(&invalid_config).unwrap_err();
 
             assert!(error.contains(detail), "argv={invalid}: {error}");
         }
+    }
+
+    #[test]
+    fn argv_by_position_is_rejected_on_restrictive_rules_and_fallback_hints() {
+        let argv = serde_json::json!({"byPosition": [{"any": true}]});
+        for action in ["ask", "deny"] {
+            let mut config = ordered_argv_policy(argv.clone());
+            config["profiles"][0]["rules"][0] = serde_json::json!({
+                "id": "restriction", "action": action, "match": {"argv": argv}
+            });
+
+            let error = load_str(&config.to_string()).unwrap_err();
+
+            assert!(
+                error.contains("match.argv is allow-only"),
+                "{action}: {error}"
+            );
+        }
+
+        let mut config = ordered_argv_policy(argv.clone());
+        config["profiles"][0]["fallbackHints"] = serde_json::json!([{
+            "id": "hint", "message": "Review this invocation.", "match": {"argv": argv}
+        }]);
+
+        let error = load_str(&config.to_string()).unwrap_err();
+
+        assert!(error.contains("match.argv is allow-only"), "{error}");
     }
 
     /// Duplicated keys must never collapse to last-wins semantics: the first

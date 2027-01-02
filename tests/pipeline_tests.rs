@@ -87,11 +87,13 @@ fn letter(raw: &str) -> Letter {
 }
 
 fn letter_cwd(raw: &str, cwd: &str) -> Letter {
-    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
-    let src = format!(
-        r#"{{"version":1,"invocation":{{"id":"m:c","sessionID":"s1","projectDir":"/repo"}},
-            "action":"shell","commands":[{{"index":0,"raw":"{escaped}","cwd":"{cwd}"}}]}}"#
-    );
+    let src = json!({
+        "version": 1,
+        "invocation": {"id": "m:c", "sessionID": "s1", "projectDir": "/repo"},
+        "action": "shell",
+        "commands": [{"index": 0, "raw": raw, "cwd": cwd}],
+    })
+    .to_string();
     Letter::from_bytes(src.as_bytes()).expect("letter fixture should parse")
 }
 
@@ -1340,6 +1342,367 @@ fn invocation_result(config: &Value, raw: &str) -> Value {
     serde_json::to_value(envelope).unwrap()["result"]["commands"][0].clone()
 }
 
+fn strict_literal_invocation_policy() -> Value {
+    serde_json::from_str(include_str!(
+        "../examples/configs/strict-literal-invocations.json"
+    ))
+    .expect("strict literal invocation example must contain valid JSON")
+}
+
+#[test]
+fn argv_by_position_allows_unseen_bash_script_operands_without_changing_policy() {
+    let config = strict_literal_invocation_policy();
+
+    for raw in [
+        "bash -n first.sh",
+        "bash -n another-file.sh",
+        "bash -n tools/lint.sh",
+        "bash -n '/arbitrary directory/file--name.sh'",
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "allow", "{raw}: {result}");
+        assert_eq!(result["ruleId"], "bash/syntax-check", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+    }
+}
+
+#[test]
+fn strict_literal_invocation_example_accepts_decoded_literal_operands() {
+    let config = strict_literal_invocation_policy();
+
+    for (raw, rule) in [
+        (r"bash '-n' subdir/check\ files.sh", "bash/syntax-check"),
+        ("bash -n '検査\n次.sh'", "bash/syntax-check"),
+        ("bash -n 'check--file.sh'", "bash/syntax-check"),
+        ("bash -n ./-script", "bash/syntax-check"),
+        ("bash -n ./+script", "bash/syntax-check"),
+        ("bash -n '$(probe)'", "bash/syntax-check"),
+        ("bash -n '$SCRIPT'", "bash/syntax-check"),
+        ("bash -n '*.sh'", "bash/syntax-check"),
+        ("command -v bash", "command/lookup"),
+        ("command -v arbitrary-command-name", "command/lookup"),
+        ("command -v unseen-tool", "command/lookup"),
+        (r"command '-v' lookup\ name", "command/lookup"),
+        ("command -v '/opt/tools/道具\nname'", "command/lookup"),
+        ("command -v name--suffix", "command/lookup"),
+        ("command -v +name", "command/lookup"),
+        ("command -v '$(probe)'", "command/lookup"),
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "allow", "{raw:?}: {result}");
+        assert_eq!(result["ruleId"], rule, "{raw:?}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw:?}: {result}");
+    }
+}
+
+#[test]
+fn strict_literal_bash_example_cannot_activate_unsupported_invocations() {
+    let config = strict_literal_invocation_policy();
+
+    for raw in [
+        "bash check.sh -n",
+        "bash -n",
+        "bash -n check.sh extra",
+        "bash -c check.sh",
+        "bash -nc check.sh",
+        "bash -n -n check.sh",
+        "bash -ni check.sh",
+        "bash -n +n",
+        "bash -n -i",
+        "bash -n -",
+        "bash -n ''",
+        "bash -n --",
+        r#"bash -n -"-""#,
+        "bash -n check.sh --",
+        r#"bash -n "$SCRIPT""#,
+        "bash -n check*.sh",
+        r#"bash -n "$(probe)""#,
+        "bash -n <(probe)",
+        r#""$(probe)" -n check.sh"#,
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["qualified"], json!([]), "{raw}: {result}");
+    }
+}
+
+#[test]
+fn strict_literal_bash_example_asks_for_recognized_delimiter_forms() {
+    let config = strict_literal_invocation_policy();
+
+    for raw in [
+        "bash -n -- check.sh",
+        r#"bash -n -"-" check.sh"#,
+        "bash -n -- -c",
+        "bash -n -- +n",
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["rejected"],
+            json!([{"ruleId": "bash/syntax-check", "reasons": ["allow-coverage-missing"]}]),
+            "{raw}: {result}"
+        );
+    }
+}
+
+#[test]
+fn strict_literal_lookup_example_rejects_complete_argv_of_the_wrong_shape() {
+    let config = strict_literal_invocation_policy();
+
+    for raw in [
+        "command -v",
+        "command tool -v",
+        "command -v ''",
+        "command -v -",
+        "command -v --",
+        r#"command -v -"-""#,
+        "command -v -- tool",
+        "command -v tool extra",
+        "command -v tool --",
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["rejected"],
+            json!([{"ruleId": "command/lookup", "reasons": ["allow-coverage-missing"]}]),
+            "{raw}: {result}"
+        );
+    }
+}
+
+#[test]
+fn strict_literal_lookup_example_rejects_extra_flags_and_unresolved_words() {
+    let config = strict_literal_invocation_policy();
+
+    for raw in [
+        "command -v -v tool",
+        "command -p -v tool",
+        "command -V tool",
+        "command -vp tool",
+        r#"command -v "$ITEM""#,
+        "command -v tool*",
+        r#"command -v "$(probe)""#,
+        "command -v <(probe)",
+        r#""$(probe)" -v tool"#,
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["qualified"], json!([]), "{raw}: {result}");
+    }
+}
+
+#[test]
+fn argv_by_position_checks_the_literal_flag_not_just_its_canonical_option() {
+    let mut config = strict_literal_invocation_policy();
+    config["profiles"][1]["options"]["lookup"]["aliases"] = json!(["-v", "--lookup"]);
+
+    let literal = invocation_result(&config, "command -v tool");
+    let alias = invocation_result(&config, "command --lookup tool");
+
+    assert_eq!(literal["verdict"], "allow", "{literal}");
+    assert_eq!(alias["verdict"], "ask", "{alias}");
+    assert_eq!(alias["facts"]["evidence"], "complete", "{alias}");
+    assert_eq!(
+        alias["facts"]["rejected"],
+        json!([{"ruleId": "command/lookup", "reasons": ["allow-coverage-missing"]}])
+    );
+}
+
+#[test]
+fn strict_literal_invocation_example_still_requires_all_ordinary_coverage() {
+    let config = strict_literal_invocation_policy();
+
+    for (raw, rule, reason) in [
+        (
+            "BASH_ENV=setup.sh bash -n check.sh",
+            "bash/syntax-check",
+            "allow-coverage-missing",
+        ),
+        (
+            "bash -n check.sh < input",
+            "bash/syntax-check",
+            "redirect-policy-uncovered",
+        ),
+        (
+            "bash -n check.sh > output",
+            "bash/syntax-check",
+            "redirect-policy-uncovered",
+        ),
+        (
+            "PATH=/opt/tools command -v tool",
+            "command/lookup",
+            "allow-coverage-missing",
+        ),
+        (
+            "command -v tool > output",
+            "command/lookup",
+            "redirect-policy-uncovered",
+        ),
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["rejected"],
+            json!([{"ruleId": rule, "reasons": [reason]}]),
+            "{raw}: {result}"
+        );
+    }
+
+    let mut uncovered = config;
+    uncovered["profiles"][0]["rules"][0]["match"]["arguments"] = json!({"exact": []});
+    let result = invocation_result(&uncovered, "bash -n check.sh");
+
+    assert_eq!(result["verdict"], "ask", "{result}");
+    assert_eq!(result["facts"]["evidence"], "complete", "{result}");
+    assert_eq!(
+        result["facts"]["rejected"],
+        json!([{"ruleId": "bash/syntax-check", "reasons": ["allow-coverage-missing"]}])
+    );
+}
+
+#[test]
+fn strict_literal_invocation_example_does_not_authorize_chain_siblings() {
+    let config = strict_literal_invocation_policy();
+
+    for (raw, rule) in [
+        ("bash -n check.sh && unprofiled", "bash/syntax-check"),
+        ("unprofiled; command -v tool", "command/lookup"),
+    ] {
+        let result = invocation_result(&config, raw);
+
+        assert_eq!(result["verdict"], "ask", "{raw}: {result}");
+        assert_eq!(
+            result["facts"]["qualified"],
+            json!([rule]),
+            "{raw}: {result}"
+        );
+    }
+}
+
+#[test]
+fn bash_noexec_by_position_requires_mode_and_an_explicit_ordered_proof() {
+    let config = strict_literal_invocation_policy();
+    let mut no_mode = config.clone();
+    no_mode["profiles"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("invocationMode");
+    let mut no_proof = config;
+    no_proof["profiles"][0]["rules"][0]["match"]
+        .as_object_mut()
+        .unwrap()
+        .remove("argv");
+
+    let opaque = invocation_result(&no_mode, "bash -n check.sh");
+    let missing = invocation_result(&no_proof, "bash -n check.sh");
+
+    assert_eq!(opaque["verdict"], "ask", "{opaque}");
+    assert_eq!(opaque["facts"]["evidence"], "opaque", "{opaque}");
+    assert_eq!(missing["verdict"], "ask", "{missing}");
+    assert_eq!(missing["facts"]["evidence"], "complete", "{missing}");
+    assert_eq!(
+        missing["facts"]["rejected"],
+        json!([{"ruleId": "bash/syntax-check", "reasons": ["allow-coverage-missing"]}])
+    );
+}
+
+#[test]
+fn bash_noexec_by_position_preserves_ask_and_deny_precedence() {
+    let config = strict_literal_invocation_policy();
+
+    for action in ["ask", "deny"] {
+        let mut restricted = config.clone();
+        restricted["profiles"][0]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "complete-restriction", "action": action,
+                "match": {"classification": "complete", "options": {"presentAll": ["noexec"]}}
+            }));
+
+        let result = invocation_result(&restricted, "bash -n check.sh");
+
+        assert_eq!(result["verdict"], action, "{result}");
+        assert_eq!(result["ruleId"], "complete-restriction", "{result}");
+        assert_eq!(
+            result["facts"]["qualified"],
+            json!(["bash/syntax-check"]),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn argv_by_position_any_cannot_match_a_granted_parameter_word() {
+    let mut allow = invocation_allow("literal", &[], json!({"none": true}));
+    allow["match"]["arguments"] = json!({"prefix": [], "remainder": {"each": {"any": true}}});
+    allow["expansions"] = json!({"arguments": ["ITEM"]});
+    let raw = r#"tool -- "$ITEM""#;
+    let make_config = |allow| {
+        invocation_policy(vec![
+            json!({"id": "tool", "executables": ["tool"], "options": {}, "rules": [allow]}),
+        ])
+    };
+    let unrestricted = invocation_result(&make_config(allow.clone()), raw);
+    assert_eq!(unrestricted["verdict"], "allow", "{unrestricted}");
+
+    allow["match"]["argv"] = json!({"byPosition": [{"oneOf": ["--"]}, {"any": true}]});
+    let config = make_config(allow);
+    let unresolved = invocation_result(&config, raw);
+    let literal = invocation_result(&config, "tool -- '$ITEM'");
+
+    assert_eq!(unresolved["verdict"], "ask", "{unresolved}");
+    assert_eq!(unresolved["facts"]["evidence"], "parameter");
+    assert_eq!(
+        unresolved["facts"]["rejected"],
+        json!([{"ruleId": "literal", "reasons": ["allow-coverage-missing"]}])
+    );
+    assert_eq!(literal["verdict"], "allow", "{literal}");
+}
+
+#[test]
+fn argv_by_position_accepts_empty_arrays_and_repeated_selectors_without_option_arity_limits() {
+    let mut allow = invocation_allow("literal", &[], json!({"none": true}));
+    allow["match"]["arguments"] = json!({"prefix": [], "remainder": {"each": {"any": true}}});
+    let make_config = |slots| {
+        let mut allow = allow.clone();
+        allow["match"]["argv"] = json!({"byPosition": slots});
+        invocation_policy(vec![
+            json!({"id": "tool", "executables": ["tool"], "options": {}, "rules": [allow]}),
+        ])
+    };
+    let bare = make_config(vec![]);
+    let five_slots = make_config(vec![json!({"any": true}); 5]);
+
+    for (config, raw, expected) in [
+        (&bare, "tool", "allow"),
+        (&bare, "tool --", "ask"),
+        (&five_slots, "tool repeat '' repeat third fourth", "allow"),
+        (&five_slots, "tool repeat repeat third fourth", "ask"),
+        (
+            &five_slots,
+            "tool repeat '' repeat third fourth extra",
+            "ask",
+        ),
+    ] {
+        let result = invocation_result(config, raw);
+
+        assert_eq!(result["verdict"], expected, "{raw}: {result}");
+        assert_eq!(result["facts"]["evidence"], "complete", "{raw}: {result}");
+    }
+}
+
 #[test]
 fn argv_exact_distinguishes_invocations_with_the_same_ordinary_coverage() {
     let mut allow = invocation_allow(
@@ -2009,6 +2372,50 @@ fn run_checker(config_path: &std::path::Path, letter: &str) -> (i32, String, Str
         String::from_utf8_lossy(&out.stdout).to_string(),
         String::from_utf8_lossy(&out.stderr).to_string(),
     )
+}
+
+#[test]
+fn binary_evaluates_strict_literal_invocations_from_the_example_config() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/configs/strict-literal-invocations.json");
+    let request = json!({
+        "version": 1,
+        "invocation": {"id": "m:c", "sessionID": "s1"},
+        "action": "shell",
+        "commands": [
+            {"index": 0, "cwd": "/repo", "raw": "bash -n 'unseen path.sh'"},
+            {"index": 1, "cwd": "/repo", "raw": "command -v unseen-tool"},
+            {"index": 2, "cwd": "/repo", "raw": "bash -n -- unseen.sh"},
+            {"index": 3, "cwd": "/repo", "raw": "command -v --"}
+        ],
+    });
+
+    let (code, stdout, stderr) = run_checker(&path, &request.to_string());
+
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    let envelope: VerdictEnvelope =
+        serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    envelope
+        .validate_against("m:c", 4)
+        .unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    let verdict = envelope.result;
+    assert_eq!(verdict.verdict, VerdictKind::Ask, "{stdout}");
+    let commands: Vec<_> = verdict
+        .commands
+        .iter()
+        .map(|cmd| (cmd.index, cmd.verdict, cmd.rule_id.as_deref()))
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            (0, VerdictKind::Allow, Some("bash/syntax-check")),
+            (1, VerdictKind::Allow, Some("command/lookup")),
+            (2, VerdictKind::Ask, None),
+            (3, VerdictKind::Ask, None),
+        ],
+        "{stdout}"
+    );
 }
 
 // verifies the trailing-input hardening on the exact public surface: the letter

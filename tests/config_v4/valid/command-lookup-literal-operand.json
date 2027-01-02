@@ -1,0 +1,85 @@
+{
+  "version": 4,
+  "defaults": {
+    "action": "ask",
+    "redirectPolicy": "none"
+  },
+  "redirectPolicies": {
+    "none": {
+      "redirects": {
+        "none": true
+      },
+      "paths": {
+        "none": true
+      }
+    }
+  },
+  "profiles": [
+    {
+      "id": "command",
+      "executables": [
+        "command"
+      ],
+      "options": {
+        "lookup": {
+          "aliases": [
+            "-v"
+          ],
+          "arity": 0
+        }
+      },
+      "analyzer": "generic-v1",
+      "pathSources": [],
+      "rules": [
+        {
+          "id": "allow",
+          "action": "allow",
+          "match": {
+            "classification": "complete",
+            "argv": {
+              "byPosition": [
+                {
+                  "oneOf": [
+                    "-v"
+                  ]
+                },
+                {
+                  "regex": "[^-](.|\\n)*"
+                }
+              ]
+            },
+            "arguments": {
+              "prefix": [],
+              "remainder": {
+                "each": {
+                  "any": true
+                }
+              }
+            },
+            "options": {
+              "allowed": [
+                {
+                  "option": "lookup",
+                  "required": true,
+                  "repeatable": false
+                }
+              ]
+            },
+            "environment": {
+              "none": true
+            },
+            "paths": {
+              "none": true
+            },
+            "facts": {
+              "none": true
+            },
+            "nestedParts": {
+              "none": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

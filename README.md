@@ -167,7 +167,21 @@ for an exact `list-items 123` opt-in.
 
 The separate `bash-noexec-v1` profile mode can recognize `bash -n SCRIPT`
 or `bash -n -- SCRIPT` as syntax checks. These forms produce no script child
-and require a matching `argv.exact` in addition to ordinary coverage.
+and require a matching `argv.exact` or `argv.byPosition` in addition to ordinary coverage.
+
+The [strict literal invocation example](examples/configs/strict-literal-invocations.json)
+uses `argv.byPosition` to cover exactly two decoded words: `-n` and one
+nonempty path for `bash`, or `-v` and one nonempty name for `command`. The
+operand must not start with `-` (or `+` for Bash). The example excludes
+assignments, redirects, and nested commands. Ordered argv selectors require
+literal evidence even in an `any` slot and supply no ordinary coverage.
+
+Before using the Bash rule, establish trusted executable resolution and
+startup state separately. The rule does not sanitize inherited state (such
+as `BASH_ENV`) or confine file reads. Bash can read arbitrary accessible paths,
+diagnostics can expose file contents, and special or large inputs can consume
+time and output. Verify the execution limits and review these risks before
+activation.
 
 `bash -c STRING` and `sh -c STRING` still expose literal command-string
 children. For script-file and command-string execution, a visible prefix

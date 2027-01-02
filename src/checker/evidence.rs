@@ -155,7 +155,7 @@ impl Part {
         matches!(self.state, EvidenceState::Complete)
     }
 
-    pub(super) fn requires_exact_argv(&self) -> bool {
+    pub(super) fn requires_ordered_argv(&self) -> bool {
         // Candidates are opaque in extraction and can only become complete
         // by activating the invocation mode in the pipeline.
         self.bash_noexec_candidate && self.is_complete()

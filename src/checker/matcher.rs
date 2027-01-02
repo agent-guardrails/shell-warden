@@ -16,7 +16,7 @@
 use super::evidence::reason;
 use super::evidence::{ArgToken, EnvAssign, EvidenceState, FactObs, Part, RedirectObs};
 use super::grammar::{
-    self, EnvironmentTest, EvidenceClass, MAX_OPTION_ARITY, OptionCoverageEntry,
+    self, ArgvMatcher, EnvironmentTest, EvidenceClass, MAX_OPTION_ARITY, OptionCoverageEntry,
     OptionValueCoverage, PathCoordinateSelector, PathPolicy, PathSelector, RedirectTest,
     RemainderPolicy, StringValueSelector, TokenSelector, VerdictKind,
 };
@@ -972,10 +972,10 @@ pub fn allow_covers(
     }
     if let Some(argv) = &m.argv {
         let actual = ctx.part.argv.get(1..).unwrap_or_default();
-        if let Err(code) = exact_covers_args(&argv.exact, actual) {
+        if let Err(code) = argv_covers(argv, actual, ctx.regexes) {
             failures.push(code);
         }
-    } else if ctx.part.requires_exact_argv() {
+    } else if ctx.part.requires_ordered_argv() {
         failures.push(CoverageCode::AllowCoverageMissing);
     }
     if m.classification
@@ -1221,6 +1221,32 @@ impl<'a> PartFacts<'a> {
             return Err(CoverageCode::AllowCoverageMissing);
         }
         Ok(())
+    }
+}
+
+fn argv_covers(
+    matcher: &ArgvMatcher,
+    actual: &[ArgToken],
+    regexes: &grammar::RegexCache,
+) -> Result<(), CoverageCode> {
+    match matcher {
+        ArgvMatcher::Exact(exact) => exact_covers_args(exact, actual),
+        ArgvMatcher::ByPosition(slots) => {
+            // Prove the whole vector literal before applying even an `any`
+            // selector. Ordinary expansion grants cannot discharge this.
+            if actual.len() != slots.len()
+                || actual
+                    .iter()
+                    .any(|token| !matches!(token.value(), ValueRef::Literal(_)))
+                || actual.iter().zip(slots).any(|(token, slot)| {
+                    !string_value_result(slot, token.value(), regexes, "/argv/byPosition")
+                        .is_match()
+                })
+            {
+                return Err(CoverageCode::AllowCoverageMissing);
+            }
+            Ok(())
+        }
     }
 }
 
